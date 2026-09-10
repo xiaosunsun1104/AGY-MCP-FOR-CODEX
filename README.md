@@ -64,6 +64,8 @@ ANTIGRAVITY_CLI_PATH=/path/to/agy sh ./scripts/install.sh
 
 [PROMPTS.md](PROMPTS.md) contains ready-to-paste prompts for full installation, configuration of an existing clone, analysis tasks, authorized code edits, follow-up conversations, and cancellation.
 
+[SYSTEM_PROMPT.md](SYSTEM_PROMPT.md) provides a complete Lead Agent system prompt. It makes the primary agent responsible for task design, Antigravity delegation, independent verification, and final acceptance.
+
 The shortest setup prompt is:
 
 ```text

@@ -2,6 +2,8 @@
 
 These prompts are written for Codex or another local coding agent with terminal access. The agent should inspect paths instead of assuming them and should stop if authentication requires the user to interact with a browser.
 
+For a reusable orchestration policy that makes the primary agent design the task, direct Antigravity, and independently accept the result, use [SYSTEM_PROMPT.md](SYSTEM_PROMPT.md).
+
 ## Install and configure everything
 
 Copy this prompt into Codex:
