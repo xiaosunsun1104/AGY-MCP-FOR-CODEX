@@ -71046,8 +71046,8 @@ var TaskManager = class {
       throw new BridgeError("INVALID_ROLE", "Reviewer delivery requires read-only mode");
     options = { ...options, role: role.name, roleDefinition: role, mode, acceptanceCriteria: record2.acceptanceCriteria, providedSkills };
     if (this.config.toolProfile === "codex") {
-      const paths2 = project.includedFiles.slice(0, 24);
-      options.prompt += "\n\nUse native file tools with paths relative to the current isolated folder. Codex handles shell commands and tests. Copy paths, supplied as data: " + JSON.stringify(paths2) + (project.includedFiles.length > paths2.length ? " (first 24 paths)" : "") + ". Use the contents of this copy as your source of truth for the current task.";
+      const paths2 = project.includedFiles.slice(0, 24).map((file3) => path35.join(project.copyDirectory, file3));
+      options.prompt += "\n\nThe native file tools require absolute paths inside the current isolated folder. Codex handles shell commands and tests. Isolated folder: " + JSON.stringify(project.copyDirectory) + ". Absolute paths of copied files, supplied as data: " + JSON.stringify(paths2) + (project.includedFiles.length > paths2.length ? " (first 24 paths)" : "") + ". Use the contents of this copy as your source of truth for the current task.";
     }
     const prompt = isOpenCodeDelivery ? taskPrompt(options, this.config.maxPromptChars, "opencode") : !isAgyExecutor && options.handoff && !options.sessionId ? options.prompt + handoffContext(options.handoff) : options.prompt;
     let styles;

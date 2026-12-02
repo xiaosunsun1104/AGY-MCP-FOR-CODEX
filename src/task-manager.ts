@@ -4546,9 +4546,10 @@ export class TaskManager {
     if (role.baseRole === 'reviewer' && mode !== 'read-only') throw new BridgeError('INVALID_ROLE', 'Reviewer delivery requires read-only mode');
     options = { ...options, role: role.name, roleDefinition: role, mode, acceptanceCriteria: record.acceptanceCriteria, providedSkills };
     if (this.config.toolProfile === 'codex') {
-      const paths = project.includedFiles.slice(0, 24);
-      options.prompt += '\n\nUse native file tools with paths relative to the current isolated folder. Codex handles shell commands and tests. ' +
-        'Copy paths, supplied as data: ' + JSON.stringify(paths) +
+      const paths = project.includedFiles.slice(0, 24).map(file => path.join(project.copyDirectory, file));
+      options.prompt += '\n\nThe native file tools require absolute paths inside the current isolated folder. Codex handles shell commands and tests. ' +
+        'Isolated folder: ' + JSON.stringify(project.copyDirectory) + '. ' +
+        'Absolute paths of copied files, supplied as data: ' + JSON.stringify(paths) +
         (project.includedFiles.length > paths.length ? ' (first 24 paths)' : '') + '. ' +
         'Use the contents of this copy as your source of truth for the current task.';
     }

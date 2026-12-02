@@ -81,7 +81,7 @@ try {
 
   const { task: write } = await call('start', {
     cwd, includePaths: ['example.mjs'], mode: 'accept-edits', timeout_seconds: 120,
-    prompt: 'Use the native file editor to change only relative path example.mjs in the current copy. The baseline exports value 1. Set the entire line to export const value = 2; with a final newline. Report any file-tool blocker.',
+    prompt: 'Use the native file editor on the supplied absolute path for example.mjs in the current copy. The baseline exports value 1. Set the entire line to export const value = 2; with a final newline. Report any file-tool blocker.',
     acceptanceCriteria: [{
       id: 'updated-value', description: 'Export value 2 from example.mjs',
       check: { kind: 'file-contains', path: 'example.mjs', text: 'export const value = 2;' },
