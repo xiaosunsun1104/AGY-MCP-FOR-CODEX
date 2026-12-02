@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,7 +52,9 @@ try {
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'baseline');
   await writeFile(target, 'export const value = 7;\n');
   git('add', '--', 'example.mjs');
-  await writeFile(target, 'export const value = 9;\n');
+  const workingValue = randomInt(100000, 1000000);
+  const workingLine = `export const value = ${workingValue};`;
+  await writeFile(target, workingLine + '\n');
   await writeFile(path.join(cwd, 'untracked.txt'), 'this file must stay out of implementation\n');
   const status = git('status', '--porcelain=v1', '-z');
 
@@ -63,20 +66,20 @@ try {
 
   const { task: review } = await call('start', {
     cwd, includePaths: ['example.mjs'], timeout_seconds: 90,
-    prompt: '请只读打开 example.mjs，报告当前 value 的数字。请在结构化审阅总结里原样引用 export const value = 9;，不要修改文件。',
+    prompt: '请只读打开 example.mjs，报告当前 value 的数字。请在结构化审阅总结里原样引用完整的 export 语句。',
   });
   await waitFor(review.taskId);
   const reviewResult = await call('read_result', { taskId: review.taskId });
-  assert.match(reviewResult.text, /value = 9/);
+  assert.ok(reviewResult.text.includes(workingLine), 'Review must quote the value read from the fixture');
   console.log('Review saw the unstaged working-tree file');
 
   const { task: followUp } = await call('continue', {
     taskId: review.taskId, timeout_seconds: 90,
-    prompt: '继续上一轮审阅。确认同一份文件仍是 export const value = 9;，在总结中引用原文。',
+    prompt: '继续上一轮审阅。确认同一份文件的导出语句，在总结中引用原文。',
   });
   await waitFor(followUp.taskId);
   const continued = await call('read_result', { taskId: followUp.taskId });
-  assert.match(continued.text, /value = 9/);
+  assert.ok(continued.text.includes(workingLine), 'Follow-up must quote the same file contents');
   console.log('Follow-up reused the review task context');
 
   const { task: write } = await call('start', {
@@ -97,7 +100,7 @@ try {
     console.error(JSON.stringify({ deniedReads: task.deniedReads, report: report.text }));
   }
   assert.match(patch.text, diff);
-  assert.equal(await readFile(target, 'utf8'), 'export const value = 9;\n');
+  assert.equal(await readFile(target, 'utf8'), workingLine + '\n');
   assert.equal(git('show', ':example.mjs').toString('utf8'), 'export const value = 7;\n');
   assert.deepEqual(git('status', '--porcelain=v1', '-z'), status);
   execFileSync(process.execPath, ['--check', path.join(preview.copyDirectory, 'example.mjs')]);
