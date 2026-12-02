@@ -1,4 +1,10 @@
-# Replace the path below with the absolute path of the compiled checkout.
-[mcp_servers.black-gravity]
+[mcp_servers.antigravity]
 command = "node"
-args = ["C:\\path\\to\\black-gravity\\dist\\src\\index.js"]
+args = ["C:/path/to/AGY-MCP-FOR-CODEX/plugin/server.mjs", "--codex"]
+startup_timeout_sec = 30
+tool_timeout_sec = 90
+default_tools_approval_mode = "prompt"
+
+# For a nonstandard CLI location, set the absolute native executable path.
+# [mcp_servers.antigravity.env]
+# AGY_PATH = "C:/path/to/agy.exe"

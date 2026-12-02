@@ -2,7 +2,7 @@
 
 These dependencies are included in `plugin/server.mjs`. Their notices and licenses remain applicable.
 
-## @modelcontextprotocol/sdk 1.30.1
+## @modelcontextprotocol/sdk 1.32.2
 
 Declared license: MIT.
 
@@ -114,7 +114,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## fast-uri 3.1.8
+## fast-uri 3.1.9
 
 Declared license: BSD-3-Clause.
 
@@ -179,7 +179,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## zod 4.6.5
+## zod 4.6.7
 
 Declared license: MIT.
 

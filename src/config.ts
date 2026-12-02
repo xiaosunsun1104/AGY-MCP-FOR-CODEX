@@ -693,6 +693,7 @@ export function stateDirectoryFrom(env: NodeJS.ProcessEnv): string {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const toolProfile = toolProfileSchema.parse(env.BRIDGE_TOOL_PROFILE ?? 'full');
   const defaultModel = env.BRIDGE_DEFAULT_MODEL;
   if (defaultModel !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(defaultModel)) {
     throw new Error('BRIDGE_DEFAULT_MODEL must be an exact model ID');
@@ -712,10 +713,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const antiAiCraftSetting = readAntiAiCraft(env.BRIDGE_ANTI_AI_CRAFT);
   const antiAiCraftDir = readAntiAiCraftDirectory(env.BRIDGE_ANTI_AI_CRAFT_DIRECTORY);
   const windowsNodeCache = readWindowsNodeCacheDirectory(env.BRIDGE_WINDOWS_NODE_CACHE_DIRECTORY);
-  const agyPath = readAgyPath(env.AGY_PATH);
+  const localAgy = process.platform === 'win32'
+    ? path.join(env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe')
+    : path.join(os.homedir(), '.local', 'bin', 'agy');
+  const codexAgyPath = toolProfile === 'codex'
+    ? env.ANTIGRAVITY_CLI_PATH ?? (statSync(localAgy, { throwIfNoEntry: false })?.isFile() ? localAgy : undefined)
+    : undefined;
+  const agyPath = readAgyPath(env.AGY_PATH ?? codexAgyPath);
   const agyProjects = readAgyProjects(env.BRIDGE_AGY_PROJECTS);
   const openCodePath = readOpenCodePath(env.OPENCODE_PATH);
-  const stateDir = readStateDirectory(env.BRIDGE_STATE_DIRECTORY);
+  const stateDir = readStateDirectory(env.BRIDGE_STATE_DIRECTORY || (toolProfile === 'codex'
+    ? path.join(os.homedir(), '.agy-mcp-for-codex') : undefined));
   const configurationIssues: ConfigurationIssue[] = [
     ...stateDir.issues,
     ...preauthorized.issues,
@@ -738,7 +746,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(antiAiCraftSetting.antiAiCraftOptOutRequested ? { antiAiCraftOptOutRequested: true } : {}),
     ...(antiAiCraftDir.antiAiCraftDirectory ? { antiAiCraftDirectory: antiAiCraftDir.antiAiCraftDirectory } : {}),
     ...(antiAiCraftDir.antiAiCraftDirectoryInvalid ? { antiAiCraftDirectoryInvalid: true } : {}),
-    toolProfile: toolProfileSchema.parse(env.BRIDGE_TOOL_PROFILE ?? 'full'),
+    toolProfile,
     preauthorizedIntegrationRoots: preauthorized.roots,
     configurationIssues,
     customRoles: customRoles.customRoles,

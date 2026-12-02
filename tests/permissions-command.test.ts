@@ -14,7 +14,7 @@ import {
 import { TOOL_ANNOTATIONS } from '../src/tool-annotations.js';
 import { toolEnabled, type ToolProfile } from '../src/tool-profiles.js';
 
-const profiles: readonly ToolProfile[] = ['full', 'query', 'review', 'implementation'];
+const profiles = ['full', 'query', 'review', 'implementation'] as const satisfies readonly ToolProfile[];
 
 function runPermissions(args: readonly string[]): { exitCode: number; stdout: string; stderr: string } {
   let stdout = '';
@@ -39,7 +39,7 @@ function assertRefusal(args: readonly string[], messageMatch?: string | RegExp):
   }
 }
 
-const expectedCounts: Record<PermissionPreset, Record<ToolProfile, [number, number]>> = {
+const expectedCounts: Record<PermissionPreset, Record<(typeof profiles)[number], [number, number]>> = {
   connector: {
     full: [25, 28],
     query: [25, 14],

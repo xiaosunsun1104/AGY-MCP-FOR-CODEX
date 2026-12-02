@@ -1,15 +1,11 @@
 {
   "mcpServers": {
-    "black-gravity": {
+    "antigravity": {
       "command": "node",
       "args": [
-        "./server.mjs"
+        "./server.mjs", "--codex"
       ],
-      "cwd": ".",
-      "env": {
-        "BRIDGE_WINDOWS_NODE_RUNTIME": "portable",
-        "MAX_CONCURRENT_TASKS": "2"
-      }
+      "cwd": "."
     }
   }
 }

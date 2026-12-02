@@ -1,30 +1,15 @@
 {
-  "name": "black-gravity",
-  "version": "0.9.0",
-  "description": "Black Gravity is an independent local bridge that delegates coding tasks to Google Antigravity through the official agy CLI.",
-  "author": {
-    "name": "Zythenth"
-  },
-  "skills": "./skills/",
+  "name": "agy-mcp-for-codex",
+  "version": "0.1.0",
+  "description": "A local MCP bridge for Codex-led collaboration with Google Antigravity.",
+  "author": { "name": "xiaosunsun1104" },
   "mcpServers": "./.mcp.json",
   "interface": {
-    "displayName": "Black Gravity",
-    "shortDescription": "Delegate tasks to agy and follow their execution.",
-    "longDescription": "Use Black Gravity in Codex to delegate tasks to the official Google Antigravity CLI (agy), choose models, run tasks, and review events and results. Black Gravity is independent and not affiliated with Google.",
-    "developerName": "Zythenth",
+    "displayName": "AGY-MCP FOR CODEX",
+    "shortDescription": "Delegate focused tasks to Antigravity and review the results in Codex.",
     "category": "Productivity",
-    "composerIcon": "./assets/icon.png",
-    "composerIconDark": "./assets/icon-dark.png",
-    "logo": "./assets/logo.png",
-    "logoDark": "./assets/logo-dark.png",
-    "brandColor": "#7C5CFF",
-    "brandColorDark": "#B39DFF",
-    "capabilities": [
-      "Read",
-      "Write"
-    ],
     "defaultPrompt": [
-      "Use Black Gravity to delegate this task to Google Antigravity and review the result."
+      "Ask Antigravity for a second opinion on this change, then verify the findings in Codex."
     ]
   }
 }

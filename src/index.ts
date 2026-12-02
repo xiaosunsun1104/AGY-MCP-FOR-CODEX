@@ -12,13 +12,16 @@ import { migrateDefaultState, migrateDefaultStateSettling } from './state-migrat
 import { recoverWindowsExecutions } from './windows-executor.js';
 
 const command = process.argv.slice(2);
+const codexProfile = command[0] === '--codex';
+if (codexProfile) command.shift();
+const configEnvironment = codexProfile ? { ...process.env, BRIDGE_TOOL_PROFILE: 'codex' } : process.env;
 
 async function runtimeCommand(): Promise<boolean> {
   if (command.length === 0) return false;
   if (command.length !== 1 || (command[0] !== '--prepare-windows-runtime' && command[0] !== '--windows-runtime-status')) {
     throw new Error('Expected exactly one startup command: --prepare-windows-runtime, --windows-runtime-status, wait <taskId>, or permissions --host <host>');
   }
-  const config = loadConfig();
+  const config = loadConfig(configEnvironment);
   if (command[0] === '--windows-runtime-status') {
     process.stdout.write(JSON.stringify(await portableNodeStatus(config.windowsNodeRuntime, config.windowsNodeCacheDirectory, undefined, { cacheDirectoryInvalid: config.windowsNodeCacheDirectoryInvalid })) + '\n');
     return true;
@@ -39,9 +42,9 @@ async function runtimeCommand(): Promise<boolean> {
 if (command[0] === 'wait') {
   process.exitCode = await runWaitCommand(command.slice(1), process.env, line => process.stdout.write(line + '\n'));
 } else if (command[0] === 'permissions') {
-  process.exitCode = runPermissionsCommand(command.slice(1), text => process.stdout.write(text), text => process.stderr.write(text));
+  process.exitCode = runPermissionsCommand(command.slice(1), text => process.stdout.write(text), text => process.stderr.write(text), codexProfile ? 'codex' : 'full');
 } else if (!await runtimeCommand()) {
-  const loaded = loadConfig();
+  const loaded = loadConfig(configEnvironment);
   const config = await migrateDefaultStateSettling(loaded, process.env, async legacy => {
     if (process.platform !== 'win32' || loaded.testExecutor !== 'windows-lpac') throw new Error('the Windows executor is not available in this configuration');
     await recoverWindowsExecutions(legacy, { requireIdle: true });

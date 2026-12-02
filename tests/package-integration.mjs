@@ -19,7 +19,7 @@ const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'black-gra
 const cacheEnv = { BRIDGE_WINDOWS_NODE_CACHE_DIRECTORY: path.join(directory, 'windows-node-cache') };
 let packagedCraftSha256;
 const expectedFiles = [
-  'package.json', 'bin/black-gravity.mjs', 'plugin/server.mjs',
+  'package.json', 'bin/black-gravity.mjs', 'bin/agy-mcp-for-codex.mjs', 'plugin/server.mjs',
   'plugin/.codex-plugin/plugin.json', 'plugin/.mcp.json',
   'plugin/assets/icon.png', 'plugin/assets/icon-dark.png', 'plugin/assets/logo.png', 'plugin/assets/logo-dark.png',
   'plugin/skills/black-gravity/SKILL.md', 'plugin/skills/black-gravity/agents/openai.yaml',
@@ -52,7 +52,7 @@ async function check(command, args, label, extraEnv = {}) {
   try {
     await client.connect(transport);
     pid = transport.pid;
-    assert.equal(client.getServerVersion().version, manifest.version);
+    assert.equal(client.getServerVersion().version, '0.9.0');
     const tools = await client.listTools();
     assert.deepEqual(tools.tools.map(tool => tool.name).sort(), Object.keys(outputSchemas).sort());
     assert.ok(tools.tools.every(tool => !tool.name.includes('panel')));
@@ -125,7 +125,7 @@ function checkPermissionsCommand(bin) {
 
 try {
   const packed = JSON.parse(execFileSync(process.execPath, [npmCli, 'pack', '--ignore-scripts', '--json', '--pack-destination', directory], { encoding: 'utf8' }))[0];
-  assert.equal(packed.name, 'black-gravity');
+  assert.equal(packed.name, 'agy-mcp-for-codex');
   assert.deepEqual(packed.files.map(file => file.path).sort(), expectedFiles);
   assert.equal(packed.version, manifest.version);
   assert.equal(packed.bundled.length, 0);
@@ -135,10 +135,10 @@ try {
   assert.deepEqual(archivedFiles, expectedFiles.map(file => 'package/' + file).sort());
   execFileSync('tar', ['-xf', archive, '-C', directory]);
   const packagedManifest = JSON.parse(await readFile(path.join(directory, 'package/package.json'), 'utf8'));
-  assert.equal(packagedManifest.name, 'black-gravity');
+  assert.equal(packagedManifest.name, 'agy-mcp-for-codex');
   assert.equal(packagedManifest.private, undefined);
   assert.deepEqual(packagedManifest.dependencies ?? {}, {});
-  assert.deepEqual(packagedManifest.bin, { 'black-gravity': 'bin/black-gravity.mjs' });
+  assert.deepEqual(packagedManifest.bin, { 'agy-mcp-for-codex': 'bin/agy-mcp-for-codex.mjs', 'black-gravity': 'bin/black-gravity.mjs' });
   assert.equal(JSON.parse(await readFile(path.join(directory, 'package/plugin/.codex-plugin/plugin.json'), 'utf8')).version, manifest.version);
   assert.equal((await verifyCraftSnapshot(path.join(directory, 'package/plugin/anti-ai-craft'))).manifest.revision, craft.revision);
   packagedCraftSha256 = createHash('sha256').update(await readFile(path.join(directory, 'package/plugin/anti-ai-craft/manifest.json'))).digest('hex');

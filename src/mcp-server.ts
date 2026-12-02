@@ -12,7 +12,7 @@ import { BridgeError, type RunOptions } from './types.js';
 import { criteriaSchema, reviewSchema } from './verification.js';
 import { testCommandSchema } from './native-tests.js';
 import { outputSchemas } from './output-schemas.js';
-import { toolEnabled } from './tool-profiles.js';
+import { codexToolNames, toolEnabled } from './tool-profiles.js';
 import { toolAnnotationRow, toolAnnotations } from './tool-annotations.js';
 import { decisionsSchema } from './handoff.js';
 import { comparisonModelsSchema } from './comparison.js';
@@ -84,18 +84,29 @@ function redactingTransport(transport: Transport): Transport {
 }
 
 export function createMcpServer(adapter: CliAdapter, tasks: TaskManager, options: { waitCommand?: readonly string[] } = {}): McpServer {
+  const codex = tasks.toolProfile === 'codex';
   const approvalInstructions = tasks.approvalMode === 'auto'
     ? 'On Windows, global sandbox ceilings default to automatic authorization for validated proposals in automatic mode (BRIDGE_APPROVAL_MODE=auto), or require human form confirmation when configured with BRIDGE_APPROVAL_MODE=ask; the MCP caller chooses only a narrower test selection, and delegated Gemini cannot authorize or change it. Report task.tokenUsage or black_gravity_usage to the user, identifying unavailable or partial counters; resumed CLI usage is cumulative and must not be summed repeatedly. Integration requires current verification and the reviewed SHA-256; under default automatic approval mode (BRIDGE_APPROVAL_MODE=auto), verified integration is authorized automatically without human forms. When configured with BRIDGE_APPROVAL_MODE=ask, human confirmation forms are always required even for previously preauthorized or remembered project roots. The original project changes only through verified integration.'
     : 'On Windows, human confirmation forms are always required to update global sandbox ceilings under BRIDGE_APPROVAL_MODE=ask; the MCP caller chooses only a narrower test selection, and delegated Gemini cannot authorize or change it. Report task.tokenUsage or black_gravity_usage to the user, identifying unavailable or partial counters; resumed CLI usage is cumulative and must not be summed repeatedly. Integration requires current verification and the reviewed SHA-256; human confirmation forms are always required under BRIDGE_APPROVAL_MODE=ask, even if projects were previously preauthorized in server configuration or remembered. The original project changes only through confirmed integration.';
   const instructions = 'For normal delegation prefer deliveryMode messages: wait returns compact public questions, blockers and final result references instead of tool history; use chunk readers for details. Omission preserves legacy events. Carry cursorMode with the previous delivery mode when waiting so a delivery mode change resets the cursor safely. Messages are agy-reported data, not verification or permission approval. Define acceptanceCriteria for every requirement before a write task. Tasks run with agy --sandbox in a temporary copy filtered by Git ignores; includePaths narrows it. Planner and reviewer roles use read-only mode. CLI SUCCESS and completed mean execution ended; prove requirements against actual artifacts and grounded review with black_gravity_verify before claiming completion. Read previews with includePatch false and results with includeResult false, then use the chunk readers for all required content. Run actual tests with black_gravity_test and inspect receipts, exit codes and stale evidence. ' +
     approvalInstructions;
-  const server = new McpServer({ name: 'black-gravity', version: '0.9.0', icons: SERVER_ICONS }, { instructions });
+  const codexInstructions = 'Codex coordinates the work. Delegate a bounded request to Antigravity, with a project root and relevant paths. ' +
+    'Prefer plan for a second opinion. Use accept-edits for implementation in an isolated copy from committed Git HEAD and define testable acceptance criteria. ' +
+    'Antigravity receives scoped file tools. Codex handles commands and test execution. ' +
+    'Follow antigravity_wait until ready, keeping its cursor. Read the result and preview implementation changes using their bounded readers. ' +
+    'Treat messages and model-reported checks as evidence to verify. Independently review the patch and run relevant tests before presenting changes for approval.';
+  const identity = codex ? { name: 'agy-mcp-for-codex', version: '0.1.0' } : { name: 'black-gravity', version: '0.9.0', icons: SERVER_ICONS };
+  const server = new McpServer(identity, { instructions: codex ? codexInstructions : instructions });
   // Intercept tool registration: titles and annotations come from TOOL_ANNOTATIONS, and state-dependent tools immediately refuse when BRIDGE_STATE_DIRECTORY is invalid/degraded.
   const statelessTools = new Set(['black_gravity_health', 'black_gravity_capabilities', 'black_gravity_list_models', 'black_gravity_resolve_model', 'black_gravity_roles']);
   const originalRegisterTool = server.registerTool.bind(server);
   server.registerTool = ((name: string, ...args: unknown[]) => {
     const row = toolAnnotationRow(name);
-    args[0] = { ...(args[0] as Record<string, unknown>), title: row.title, annotations: toolAnnotations(name) };
+    const definition = args[0] as Record<string, unknown>;
+    const description = codex && typeof definition.description === 'string'
+      ? definition.description.replace(/black_gravity_\w+/g, match => codexToolNames[match] ?? match)
+      : definition.description;
+    args[0] = { ...definition, description, title: row.title, annotations: toolAnnotations(name) };
     if (!statelessTools.has(name)) {
       const handlerIndex = args.length - 1;
       const handler = args[handlerIndex];
@@ -103,13 +114,14 @@ export function createMcpServer(adapter: CliAdapter, tasks: TaskManager, options
         const originalHandler = handler as (...handlerArgs: unknown[]) => unknown;
         args[handlerIndex] = async (...handlerArgs: unknown[]) => {
           if (!tasks.isStateDirectoryUsable()) {
-            return failure(new BridgeError('INVALID_STATE_DIRECTORY', 'BRIDGE_STATE_DIRECTORY is invalid. See configurationIssues in black_gravity_health.'));
+            const healthTool = codex ? codexToolNames.black_gravity_health : 'black_gravity_health';
+            return failure(new BridgeError('INVALID_STATE_DIRECTORY', `BRIDGE_STATE_DIRECTORY is invalid. See configurationIssues in ${healthTool}.`));
           }
           return originalHandler(...handlerArgs);
         };
       }
     }
-    return (originalRegisterTool as (...toolArgs: unknown[]) => unknown)(name, ...args);
+    return (originalRegisterTool as (...toolArgs: unknown[]) => unknown)(codex ? codexToolNames[name] : name, ...args);
   }) as typeof server.registerTool;
   const configuredRoleSchema = z.enum(tasks.roles().map(role => role.name) as [string, ...string[]]);
   const waitCommand = (args: readonly string[] = []) =>
@@ -149,7 +161,7 @@ export function createMcpServer(adapter: CliAdapter, tasks: TaskManager, options
       ...(tasks.isStateDirectoryUsable() ? { quarantinedTasks: tasks.currentQuarantinedTasks() } : {}),
       windowsRuntime: await tasks.windowsRuntimeStatus(),
       testExecutor: tasks.testExecutorStatus(),
-      antiAiCraft: await tasks.antiAiCraftStatus(),
+      ...(!codex ? { antiAiCraft: await tasks.antiAiCraftStatus() } : {}),
       executors,
       ...(tasks.isStateDirectoryUsable() ? waitCommand() : {}),
       bridgeLimitations: {
@@ -371,7 +383,30 @@ export function createMcpServer(adapter: CliAdapter, tasks: TaskManager, options
     const task = await tasks.run(args);
     return { task, ...waitCommand([task.taskId]) };
   };
-  if (toolEnabled(tasks.toolProfile, 'black_gravity_run')) server.registerTool('black_gravity_run', {
+  const delegatedPrompt = {
+    prompt: z.string().trim().min(1),
+    timeout_seconds: z.number().int().min(1).max(86400).optional(),
+  };
+  if (codex) server.registerTool('black_gravity_run', {
+    outputSchema: outputSchemas.black_gravity_run,
+    description: 'Delegate a task at the absolute Git root cwd. Plan is read-only and sees eligible working-tree files. accept-edits starts from committed HEAD in an isolated copy. Returns a task ID immediately.',
+    inputSchema: z.object({
+      ...delegatedPrompt,
+      cwd: z.string().min(1), mode: z.enum(['plan', 'accept-edits']).optional(),
+      includePaths: runSchema.includePaths, model: runSchema.model, acceptanceCriteria: criteriaSchema.optional(),
+    }).strict(),
+  }, async ({ cwd, mode, timeout_seconds, ...args }) => safe(async () => {
+    const write = mode === 'accept-edits';
+    const { task, ...wait } = await startTask({
+      ...args, provider: tasks.executorIdentity.provider,
+      workingDirectory: cwd, timeoutSeconds: timeout_seconds, deliveryMode: 'messages',
+      mode: write ? 'write' : 'read-only', role: write ? 'implementer' : 'reviewer',
+      allowedTools: write ? ['view_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'] : ['view_file'],
+      mcpServers: [],
+    });
+    return { task: clientTask(task), ...wait };
+  })());
+  else if (toolEnabled(tasks.toolProfile, 'black_gravity_run')) server.registerTool('black_gravity_run', {
     outputSchema: outputSchemas.black_gravity_run,
     description: 'Copy non-ignored project files to a temporary directory and run agy --sandbox there. includePaths narrows copied files or folders. Returns a taskId; source is unchanged.',
     inputSchema: runSchema,
@@ -396,7 +431,18 @@ export function createMcpServer(adapter: CliAdapter, tasks: TaskManager, options
     };
   })());
 
-  if (toolEnabled(tasks.toolProfile, 'black_gravity_resume')) server.registerTool('black_gravity_resume', {
+  if (codex) server.registerTool('black_gravity_resume', {
+    outputSchema: outputSchemas.black_gravity_resume,
+    description: 'Continue a completed task by task ID. Reuses the original project, isolated copy, review or implementation mode, and acceptance criteria.',
+    inputSchema: z.object({ taskId: z.string().uuid(), ...delegatedPrompt }).strict(),
+  }, async ({ taskId, prompt, timeout_seconds }) => safe(async () => {
+    const previous = tasks.status(taskId);
+    const task = await tasks.resume({
+      workingDirectory: previous.workingDirectory, prompt, timeoutSeconds: timeout_seconds, deliveryMode: 'messages',
+    }, taskId);
+    return { task: clientTask(task), ...waitCommand([task.taskId]) };
+  })());
+  else if (toolEnabled(tasks.toolProfile, 'black_gravity_resume')) server.registerTool('black_gravity_resume', {
     outputSchema: outputSchemas.black_gravity_resume,
     description: 'Continue a completed session in its existing isolated copy. Pass exactly one: taskId (preferred) or a sessionId obtained from black_gravity_status. A task that is unknown, running, failed (except TEST_FAILED), integrated or from another project is refused before anything starts.',
     inputSchema: { ...runSchema, taskId: z.string().uuid().optional(), sessionId: z.string().min(1).max(128).optional() },

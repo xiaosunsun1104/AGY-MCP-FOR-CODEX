@@ -3336,6 +3336,37 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
+    function removeDotSegmentsRelative(path36) {
+      if (path36 === "" || path36[0] === "/") {
+        return removeDotSegments(path36);
+      }
+      const segments = path36.split("/");
+      const last = segments.length - 1;
+      const output2 = [];
+      let trailingDirectory = false;
+      for (let i = 0; i <= last; i++) {
+        const segment = segments[i];
+        if (segment === "." || segment === "..") {
+          if (segment === "..") {
+            if (output2.length !== 0 && output2[output2.length - 1] !== "..") {
+              output2.pop();
+            } else {
+              output2.push("..");
+            }
+          }
+          trailingDirectory = i === last;
+        } else {
+          output2.push(segment);
+        }
+      }
+      if (trailingDirectory && output2[output2.length - 1] !== "..") {
+        output2.push("");
+      }
+      if (output2.length === 0 || output2[0] === "" || output2[0].includes(":")) {
+        output2.unshift(".");
+      }
+      return output2.join("/");
+    }
     var HOST_DELIMS = { "@": "%40", "/": "%2F", "?": "%3F", "#": "%23", ":": "%3A" };
     var HOST_DELIM_RE = /[@/?#:]/g;
     var HOST_DELIM_NO_COLON_RE = /[@/?#]/g;
@@ -3596,6 +3627,7 @@ var require_utils = __commonJS({
       encodeFragment,
       escapePreservingEscapes,
       removeDotSegments,
+      removeDotSegmentsRelative,
       isIPv4,
       isUUID,
       normalizeIPv6,
@@ -3819,16 +3851,18 @@ var require_schemes = __commonJS({
 var require_fast_uri = __commonJS({
   "node_modules/fast-uri/index.js"(exports, module) {
     "use strict";
-    var { normalizeIPv6, removeDotSegments, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, serializePathEncoding, normalizeQueryFragmentEncoding, encodeQuery, encodeFragment, reescapeHostDelimiters, isIPv4, nonSimpleDomain } = require_utils();
+    var { normalizeIPv6, removeDotSegments, removeDotSegmentsRelative, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, serializePathEncoding, normalizeQueryFragmentEncoding, encodeQuery, encodeFragment, reescapeHostDelimiters, isIPv4, nonSimpleDomain } = require_utils();
     var { SCHEMES, getSchemeHandler } = require_schemes();
     var VALID_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*$/u;
     var MALFORMED_SCHEME_ERROR = "URI scheme is malformed.";
-    function decodeValidScheme(scheme) {
-      const decodedScheme = unescape(String(scheme));
-      if (!VALID_SCHEME.test(decodedScheme)) {
+    var MALFORMED_HOST_ERROR = "URI host is malformed.";
+    var FORBIDDEN_DOMAIN_HOST_CHARACTER = /[\0-\x20"#/:<>?@[\\\]^`{|}\x7F]/u;
+    function validateScheme(scheme) {
+      const stringScheme = String(scheme);
+      if (!VALID_SCHEME.test(stringScheme)) {
         throw new TypeError(MALFORMED_SCHEME_ERROR);
       }
-      return decodedScheme;
+      return stringScheme;
     }
     function normalize(uri, options) {
       if (typeof uri === "string") {
@@ -3865,6 +3899,9 @@ var require_fast_uri = __commonJS({
       const resolvedSchemeHandler = getSchemeHandler(options && options.scheme || resolved.scheme);
       const resolvedHost = resolved.host;
       const resolvedHostIsIP = resolvedHost !== void 0 && resolvedHost !== "" && (isIPv4(resolvedHost) || normalizeIPv6(resolvedHost).isIPV6);
+      if (hasForbiddenDomainHost(resolved, options || {}, resolvedSchemeHandler, resolvedHostIsIP)) {
+        throw new Error(MALFORMED_HOST_ERROR);
+      }
       canonicalizeHost(resolved, options || {}, resolvedSchemeHandler, resolvedHostIsIP);
       const encodedASCIIHost = resolvedHost && resolvedHost.indexOf("%") !== -1 && !new RegExp("\\P{ASCII}", "u").test(resolvedHost);
       if (resolved.error && !encodedASCIIHost) {
@@ -3906,14 +3943,15 @@ var require_fast_uri = __commonJS({
             if (relative2.path[0] === "/") {
               target.path = removeDotSegments(relative2.path);
             } else {
-              if ((base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0) && !base.path) {
+              const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
+              if (baseHasAuthority && !base.path) {
                 target.path = "/" + relative2.path;
               } else if (!base.path) {
                 target.path = relative2.path;
               } else {
                 target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative2.path;
               }
-              target.path = removeDotSegments(target.path);
+              target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
             target.query = relative2.query;
           }
@@ -3951,12 +3989,13 @@ var require_fast_uri = __commonJS({
       const options = Object.assign({}, opts);
       const uriTokens = [];
       if (component.scheme) {
-        component.scheme = decodeValidScheme(component.scheme);
+        component.scheme = validateScheme(component.scheme);
       }
       const schemeHandler = getSchemeHandler(options.scheme || component.scheme);
       if (schemeHandler && schemeHandler.serialize) schemeHandler.serialize(component, options);
       const hasAuthority = component.userinfo !== void 0 || component.host !== void 0 || component.port !== void 0;
-      const pathNoScheme = !options.skipEscape && component.scheme === void 0 && !hasAuthority;
+      const schemelessReference = (component.scheme === void 0 || options.reference === "suffix") && !hasAuthority;
+      const pathNoScheme = !options.skipEscape && schemelessReference;
       if (component.path !== void 0) {
         if (!options.skipEscape) {
           component.path = serializePathEncoding(component.path, pathNoScheme);
@@ -3965,7 +4004,7 @@ var require_fast_uri = __commonJS({
         }
       }
       if (options.reference !== "suffix" && component.scheme) {
-        component.scheme = decodeValidScheme(component.scheme);
+        component.scheme = validateScheme(component.scheme);
         uriTokens.push(component.scheme, ":");
       }
       const authority = recomposeAuthority(component);
@@ -3981,9 +4020,9 @@ var require_fast_uri = __commonJS({
       if (component.path !== void 0) {
         let s = component.path;
         if (!options.absolutePath && (!schemeHandler || !schemeHandler.absolutePath)) {
-          s = removeDotSegments(s);
+          s = schemelessReference && s[0] !== "/" ? removeDotSegmentsRelative(s) : removeDotSegments(s);
         }
-        if (pathNoScheme) {
+        if (schemelessReference) {
           s = serializePathEncoding(s, true);
         }
         if (authority === void 0 && s[0] === "/" && s[1] === "/") {
@@ -4030,15 +4069,33 @@ var require_fast_uri = __commonJS({
       return hasMalformedPercentEncoding(matches[3]) || host !== void 0 && !isIPLiteral(host) && hasMalformedPercentEncoding(host) || hasMalformedPercentEncoding(matches[6]) || hasMalformedPercentEncoding(matches[7]) || hasMalformedPercentEncoding(matches[8]);
     }
     function canonicalizeHost(parsed, options, schemeHandler, isIP) {
+      if (hasForbiddenDomainHost(parsed, options, schemeHandler, isIP)) {
+        parsed.error = parsed.error || MALFORMED_HOST_ERROR;
+        return true;
+      }
       if (!options.unicodeSupport && (!schemeHandler || !schemeHandler.unicodeSupport) && parsed.host && !isIPLiteral(parsed.host) && (options.domainHost || schemeHandler && schemeHandler.domainHost) && isIP === false && nonSimpleDomain(parsed.host)) {
+        let url2;
         try {
-          parsed.host = new URL("http://" + parsed.host).hostname;
+          url2 = new URL("http://" + parsed.host);
         } catch (e) {
           parsed.error = parsed.error || "Host's domain name can not be converted to ASCII: " + e;
           return true;
         }
+        if (!isHostOnlyURL(url2)) {
+          parsed.error = parsed.error || MALFORMED_HOST_ERROR;
+          return true;
+        }
+        parsed.host = url2.hostname;
       }
       return false;
+    }
+    function hasForbiddenDomainHost(parsed, options, schemeHandler, isIP) {
+      return Boolean(
+        parsed.host && isIP === false && !isIPLiteral(parsed.host) && (options.domainHost || schemeHandler && schemeHandler.domainHost) && FORBIDDEN_DOMAIN_HOST_CHARACTER.test(parsed.host)
+      );
+    }
+    function isHostOnlyURL(url2) {
+      return url2.username === "" && url2.password === "" && url2.port === "" && url2.pathname === "/" && url2.search === "" && url2.hash === "" && url2.hostname !== "";
     }
     function parseWithStatus(uri, opts) {
       const options = Object.assign({}, opts);
@@ -4094,9 +4151,8 @@ var require_fast_uri = __commonJS({
         parsed.query = matches[7];
         parsed.fragment = matches[8];
         if (parsed.scheme !== void 0) {
-          const decodedScheme = unescape(parsed.scheme);
-          if (VALID_SCHEME.test(decodedScheme)) {
-            parsed.scheme = decodedScheme.toLowerCase();
+          if (VALID_SCHEME.test(parsed.scheme)) {
+            parsed.scheme = parsed.scheme.toLowerCase();
           } else {
             parsed.error = parsed.error || MALFORMED_SCHEME_ERROR;
             malformedScheme = true;
@@ -4124,7 +4180,7 @@ var require_fast_uri = __commonJS({
             malformedIPLiteral = hasIPLiteralBracket && (!bracketedIPLiteral || ipv6result.error === true);
             parsed.host = isIP ? ipv6result.host : ipv6result.host.toLowerCase();
             if (malformedIPLiteral) {
-              parsed.error = parsed.error || "URI host is malformed.";
+              parsed.error = parsed.error || MALFORMED_HOST_ERROR;
               malformedAuthorityOrPort = true;
             }
           } else {
@@ -4152,7 +4208,7 @@ var require_fast_uri = __commonJS({
           if (!isIP) {
             host = normalizePercentEncoding(host.toLowerCase());
           }
-          parsed.host = reescapeHostDelimiters(host, isIP);
+          parsed.host = isIP || options.scheme !== "null" ? reescapeHostDelimiters(host, isIP) : host;
         }
         if (!schemeHandler || schemeHandler && !schemeHandler.skipNormalize) {
           if (parsed.path) {
@@ -7852,6 +7908,7 @@ __export(util_exports, {
   required: () => required,
   safeExtend: () => safeExtend,
   shallowClone: () => shallowClone,
+  sizeCaps: () => sizeCaps,
   slugify: () => slugify,
   stringifyPrimitive: () => stringifyPrimitive,
   toZod: () => toZod,
@@ -8370,6 +8427,18 @@ function prefixIssues(path36, issues) {
 }
 function unwrapMessage(message) {
   return typeof message === "string" ? message : message?.message;
+}
+function sizeCaps(defChecks) {
+  const caps = [];
+  for (const ch of defChecks ?? []) {
+    const d = ch._zod.def;
+    if (!/_(length|size)$|_equals$/.test(d.check))
+      break;
+    const max = d.maximum ?? d.length ?? d.size;
+    if (max >= 0)
+      caps.push([max, ch]);
+  }
+  return caps;
 }
 function attachSchema(issues, start, inst) {
   var _a3;
@@ -9791,7 +9860,7 @@ ${content.join("\n")}
 var version = {
   major: 4,
   minor: 6,
-  patch: 5
+  patch: 7
 };
 
 // node_modules/zod/v4/core/schemas.js
@@ -10547,6 +10616,31 @@ var $ZodDate = /* @__PURE__ */ $constructor("$ZodDate", (inst, def) => {
     return payload;
   };
 });
+function capSize(inst, size) {
+  const caps = sizeCaps(inst._zod.def.checks);
+  if (!caps.length)
+    return;
+  const cap = Math.min(...caps.map((c) => c[0]));
+  const parse4 = inst._zod.parse;
+  inst._zod.parse = (payload, ctx) => {
+    const n = size(payload.value);
+    if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
+      for (const [max, ch] of sizeCaps(inst._zod.def.checks)) {
+        if (n > max && ch._zod.def.when(payload)) {
+          const start = payload.issues.length;
+          ch._zod.check(payload);
+          payload.issues[start].continue = false;
+          attachSchema(payload.issues, start, inst);
+          return payload;
+        }
+      }
+    }
+    return parse4(payload, ctx);
+  };
+}
+var arraySize = (input2) => Array.isArray(input2) ? input2.length : -1;
+var mapSize = (input2) => input2 instanceof Map ? input2.size : -1;
+var setSize = (input2) => input2 instanceof Set ? input2.size : -1;
 function handleArrayResult(result, final, index) {
   if (result.issues.length) {
     final.issues.push(...prefixIssues(index, result.issues));
@@ -10590,6 +10684,7 @@ var $ZodArray = /* @__PURE__ */ $constructor("$ZodArray", (inst, def) => {
     }
     return payload;
   };
+  capSize(inst, arraySize);
 });
 function handlePropertyResult(result, final, key, input2, optin, optout) {
   const isPresent = key in input2;
@@ -11546,6 +11641,7 @@ var $ZodMap = /* @__PURE__ */ $constructor("$ZodMap", (inst, def) => {
       return Promise.all(proms).then(() => payload);
     return payload;
   };
+  capSize(inst, mapSize);
 });
 function handleMapResult(keyResult, valueResult, final, key, input2, inst, ctx) {
   if (keyResult.issues.length) {
@@ -11612,6 +11708,7 @@ var $ZodSet = /* @__PURE__ */ $constructor("$ZodSet", (inst, def) => {
       return Promise.all(proms).then(() => payload);
     return payload;
   };
+  capSize(inst, setSize);
 });
 function handleSetResult(result, final) {
   if (result.issues.length) {
@@ -21142,9 +21239,15 @@ function generateNullableCheck(doc, ctx, schema, accessor, buildsValue = true) {
   doc.write(`}`);
   return outputVar;
 }
+function generateSizeGate(doc, schema, size) {
+  for (const [max, check2] of sizeCaps(schema._zod.def.checks)) {
+    doc.write(`if (${size} > ${numericOperand(max, check2._zod.def.check)}) return INVALID;`);
+  }
+}
 function generateArrayCheck(doc, ctx, schema, accessor, buildsValue = true) {
   const def = schema._zod.def;
   doc.write(`if (!Array.isArray(${accessor})) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.length`);
   const outputVar = buildsValue ? newVar(ctx) : null;
   const iVar = newVar(ctx);
   const elemVar = newVar(ctx);
@@ -21544,6 +21647,7 @@ function literalPropertyKey(ctx, key) {
 function generateMapCheck(doc, ctx, schema, accessor) {
   const def = schema._zod.def;
   doc.write(`if (!(${accessor} instanceof Map)) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.size`);
   const outputVar = newVar(ctx);
   const kVar = newVar(ctx);
   const valVar = newVar(ctx);
@@ -21560,6 +21664,7 @@ function generateMapCheck(doc, ctx, schema, accessor) {
 function generateSetCheck(doc, ctx, schema, accessor) {
   const def = schema._zod.def;
   doc.write(`if (!(${accessor} instanceof Set)) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.size`);
   const outputVar = newVar(ctx);
   const valVar = newVar(ctx);
   doc.write(`const ${outputVar} = new Set();`);
@@ -31954,6 +32059,9 @@ function validAgyProjectName(value) {
 function selectableAgyProjectName(value) {
   return validAgyProjectName(value) && !value.startsWith("-") && value.toLowerCase() !== "default-cli-project";
 }
+function isRegistryDisplayName(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 && value === value.trim() && !new RegExp("\\p{Cc}", "u").test(value);
+}
 var agyProjectBindingSchema = external_exports.object({
   id: external_exports.string().refine(validAgyProjectName),
   name: external_exports.string().refine(selectableAgyProjectName),
@@ -32053,7 +32161,7 @@ function inspectAgyProjectsRegistry(directory, forCreation = false) {
     const ids = /* @__PURE__ */ new Set();
     return entries2.map((file3) => {
       const raw = readBoundedJson(path6.join(directory, file3), 1024 * 1024);
-      if (!isObject2(raw) || !validAgyProjectName(raw.id) || !validAgyProjectName(raw.name) || file3 !== `${raw.id}.json` || ids.has(raw.id.toLowerCase()))
+      if (!isObject2(raw) || !validAgyProjectName(raw.id) || !isRegistryDisplayName(raw.name) || file3 !== `${raw.id}.json` || ids.has(raw.id.toLowerCase()))
         throw new Error("Invalid project metadata");
       if (forCreation) {
         const project = raw.projectResources;
@@ -32113,7 +32221,10 @@ function assertNoCopyProjectConfig(copyDirectory, allowMissing = false) {
   }
 }
 function localFolderPath(value) {
-  if (typeof value !== "string" || value.length > 32768 || !/^file:\/\/\/(?!\/)/i.test(value) || /[?#\\\s\p{Cc}]/u.test(value))
+  if (typeof value !== "string" || value.length > 32768 || /[?#\\\s\p{Cc}]/u.test(value))
+    return void 0;
+  const localUri = /^file:\/\/\/(?!\/)/i.test(value) || process.platform === "win32" && /^file:\/\/[A-Za-z]:\//i.test(value);
+  if (!localUri)
     return void 0;
   try {
     const folder = fileURLToPath(value);
@@ -32177,6 +32288,8 @@ function referencesCopy(record2, expected) {
   });
 }
 function validateManagedProjectRecord(record2, expected, sourceDirectory, pinned) {
+  if (!selectableAgyProjectName(record2.name))
+    throw unverified("The selected Antigravity project name cannot be used by the CLI.");
   for (const [key, value] of Object.entries(record2.raw)) {
     if (key === "id" || key === "name" || key === "projectResources")
       continue;
@@ -32739,7 +32852,23 @@ function integrationPreauthorized(workingDirectory, roots) {
 import os6 from "node:os";
 
 // dist/src/tool-profiles.js
-var toolProfileSchema = external_exports.enum(["full", "query", "review", "implementation"]);
+var toolProfileSchema = external_exports.enum(["full", "query", "review", "implementation", "codex"]);
+var codexToolNames = {
+  black_gravity_health: "antigravity_health",
+  black_gravity_list_models: "antigravity_list_models",
+  black_gravity_run: "antigravity_start",
+  black_gravity_resume: "antigravity_continue",
+  black_gravity_status: "antigravity_status",
+  black_gravity_tasks: "antigravity_tasks",
+  black_gravity_wait: "antigravity_wait",
+  black_gravity_result: "antigravity_result",
+  black_gravity_read_result: "antigravity_read_result",
+  black_gravity_preview: "antigravity_preview",
+  black_gravity_read_patch: "antigravity_read_patch",
+  black_gravity_verify: "antigravity_verify",
+  black_gravity_cancel: "antigravity_cancel",
+  black_gravity_discard: "antigravity_discard"
+};
 var queryTools = /* @__PURE__ */ new Set([
   "black_gravity_workflow_result",
   "black_gravity_peer_receipts",
@@ -32783,6 +32912,8 @@ var queryTools = /* @__PURE__ */ new Set([
 ]);
 var reviewTools = /* @__PURE__ */ new Set([...queryTools, "black_gravity_preview", "black_gravity_read_patch", "black_gravity_verify"]);
 function toolEnabled(profile, name) {
+  if (profile === "codex")
+    return Object.hasOwn(codexToolNames, name);
   if (profile === "full" || profile === "implementation")
     return true;
   return (profile === "query" ? queryTools : reviewTools).has(name);
@@ -36974,9 +37105,77 @@ async function copyVerifiedFile(source, target, relative2, record2, budget, erro
     });
   }
 }
-async function createProjectCopy(sourceDirectory, includePaths, onCreated, limits = DEFAULT_PROJECT_LIMITS, skills = [], execution, workspace) {
+async function withCommittedTree(sourceDirectory, includePaths, limits, operation) {
+  await validateProjectRoot(sourceDirectory);
+  const commit = (await git(sourceDirectory, ["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => {
+    throw new BridgeError("ISOLATION_REQUIRES_GIT", "Implementation requires a committed Git HEAD");
+  })).toString("ascii").trim();
+  const tree = await git(sourceDirectory, ["ls-tree", "-r", "-z", "-l", "--full-tree", commit]);
+  if (!isUtf8(tree))
+    throw new BridgeError("UNSAFE_PROJECT_PATH", "Committed paths must be valid UTF-8");
+  const wanted = includePaths?.map(validRelative);
+  const entries2 = [];
+  let totalBytes = 0;
+  for (const row of splitNull(tree)) {
+    const tab = row.indexOf("	");
+    const file3 = row.slice(tab + 1);
+    if (wanted && !wanted.some((item) => item === file3 || file3.startsWith(item + "/")))
+      continue;
+    const blob = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64}) +([0-9]+)$/.exec(row.slice(0, tab));
+    if (!blob || isAgentConfigPath(file3))
+      continue;
+    if (validRelative(file3) !== file3 || process.platform === "win32" && file3.split("/").some((part) => /[<>"|?*\x00-\x1f]|[. ]$/.test(part))) {
+      throw new BridgeError("UNSAFE_PROJECT_PATH", "Unsupported committed path: " + file3);
+    }
+    const size = Number(blob[3]);
+    totalBytes += size;
+    if (!Number.isSafeInteger(totalBytes) || totalBytes > limits.maxCopyBytes || entries2.length >= limits.maxCopyFiles) {
+      throw new BridgeError("COPY_LIMIT_EXCEEDED", "Committed snapshot exceeds the copy limits. Narrow includePaths.");
+    }
+    entries2.push({ file: file3, oid: blob[2], size, mode: blob[1] === "100755" ? 448 : 384 });
+  }
+  const tempRoot = await realpath6(os5.tmpdir());
+  const directory = await mkdtemp(path14.join(tempRoot, "agy-mcp-head-"));
+  try {
+    for (let start = 0; start < entries2.length; ) {
+      let end = start;
+      let bytes = 0;
+      do {
+        bytes += entries2[end++].size + 128;
+      } while (end < entries2.length && bytes + entries2[end].size + 128 <= 8 * 1024 * 1024);
+      const batch = entries2.slice(start, end);
+      const input2 = Buffer.from(batch.map((entry2) => entry2.oid + "\n").join(""), "ascii");
+      const blobs = await git(sourceDirectory, ["cat-file", "--batch"], input2, [0], { maxOutputBytes: bytes });
+      let offset = 0;
+      for (const entry2 of batch) {
+        const header = `${entry2.oid} blob ${entry2.size}
+`;
+        const body = offset + header.length;
+        const next = body + entry2.size;
+        if (blobs.toString("ascii", offset, body) !== header || blobs[next] !== 10) {
+          throw new BridgeError("GIT_OPERATION_FAILED", "Git returned an invalid committed blob");
+        }
+        const target = path14.join(directory, entry2.file);
+        await mkdir5(path14.dirname(target), { recursive: true });
+        await writeFile5(target, blobs.subarray(body, next), { flag: "wx", mode: entry2.mode });
+        offset = next + 1;
+      }
+      if (offset !== blobs.length)
+        throw new BridgeError("GIT_OPERATION_FAILED", "Git returned extra committed blob data");
+      start = end;
+    }
+    return await operation(directory, entries2.map((entry2) => entry2.file));
+  } finally {
+    await rm4(directory, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+function createProjectCopy(sourceDirectory, includePaths, onCreated, limits = DEFAULT_PROJECT_LIMITS, skills = [], execution, workspace, committedHead = false) {
+  const copy = (inputDirectory, candidates) => createProjectCopyFrom(sourceDirectory, inputDirectory, candidates, includePaths, onCreated, limits, skills, execution, workspace);
+  return committedHead ? withCommittedTree(sourceDirectory, includePaths, limits, copy) : copy(sourceDirectory);
+}
+async function createProjectCopyFrom(sourceDirectory, inputDirectory, candidates, includePaths, onCreated, limits, skills, execution, workspace) {
   const prepareStartMs = performance.now();
-  const unignored = await enumerateGitCandidates(sourceDirectory);
+  const unignored = candidates ?? await enumerateGitCandidates(sourceDirectory);
   let candidatesToScan;
   const wanted = includePaths === void 0 ? void 0 : includePaths.map(validRelative);
   if (wanted) {
@@ -37005,7 +37204,7 @@ async function createProjectCopy(sourceDirectory, includePaths, onCreated, limit
   if (candidatesToScan.length > limits.maxCopyFiles) {
     throw new BridgeError("COPY_LIMIT_EXCEEDED", `Copy has ${candidatesToScan.length} files; limit is ${limits.maxCopyFiles}. Narrow includePaths.`);
   }
-  const preflight = await preflightProjectFiles(sourceDirectory, candidatesToScan, limits);
+  const preflight = await preflightProjectFiles(inputDirectory, candidatesToScan, limits);
   const selected = preflight.eligible;
   let selectors = "all";
   if (wanted) {
@@ -37030,7 +37229,7 @@ async function createProjectCopy(sourceDirectory, includePaths, onCreated, limit
   }
   let totalBytes = 0;
   for (const relative2 of selected) {
-    totalBytes += (await lstat7(await checkedPath(sourceDirectory, relative2, true))).size;
+    totalBytes += (await lstat7(await checkedPath(inputDirectory, relative2, true))).size;
     if (totalBytes > limits.maxCopyBytes)
       throw new BridgeError("COPY_LIMIT_EXCEEDED", `Copy exceeds ${limits.maxCopyBytes} bytes. Narrow includePaths.`);
   }
@@ -37101,10 +37300,10 @@ async function createProjectCopy(sourceDirectory, includePaths, onCreated, limit
     onCreated?.(project);
     const budget = { remainingBytes: limits.maxCopyBytes };
     for (const relative2 of selected) {
-      const source = await checkedPath(sourceDirectory, relative2, true);
+      const source = await checkedPath(inputDirectory, relative2, true);
       const target = path14.join(copyDirectory, ...relative2.split("/"));
       const record2 = preflight.records.get(relative2);
-      const hash3 = await copyVerifiedFile(source, target, relative2, record2, budget, "SOURCE_CHANGED", sourceDirectory);
+      const hash3 = await copyVerifiedFile(source, target, relative2, record2, budget, "SOURCE_CHANGED", inputDirectory);
       baseline.set(relative2, hash3);
     }
     totalBytes = limits.maxCopyBytes - budget.remainingBytes;
@@ -39730,6 +39929,7 @@ function stateDirectoryFrom(env) {
   return env.BRIDGE_STATE_DIRECTORY || defaultStateDirectory();
 }
 function loadConfig(env = process.env) {
+  const toolProfile = toolProfileSchema.parse(env.BRIDGE_TOOL_PROFILE ?? "full");
   const defaultModel = env.BRIDGE_DEFAULT_MODEL;
   if (defaultModel !== void 0 && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(defaultModel)) {
     throw new Error("BRIDGE_DEFAULT_MODEL must be an exact model ID");
@@ -39750,10 +39950,12 @@ function loadConfig(env = process.env) {
   const antiAiCraftSetting = readAntiAiCraft(env.BRIDGE_ANTI_AI_CRAFT);
   const antiAiCraftDir = readAntiAiCraftDirectory(env.BRIDGE_ANTI_AI_CRAFT_DIRECTORY);
   const windowsNodeCache = readWindowsNodeCacheDirectory(env.BRIDGE_WINDOWS_NODE_CACHE_DIRECTORY);
-  const agyPath = readAgyPath(env.AGY_PATH);
+  const localAgy = process.platform === "win32" ? path16.join(env.LOCALAPPDATA || path16.join(os6.homedir(), "AppData", "Local"), "agy", "bin", "agy.exe") : path16.join(os6.homedir(), ".local", "bin", "agy");
+  const codexAgyPath = toolProfile === "codex" ? env.ANTIGRAVITY_CLI_PATH ?? (statSync2(localAgy, { throwIfNoEntry: false })?.isFile() ? localAgy : void 0) : void 0;
+  const agyPath = readAgyPath(env.AGY_PATH ?? codexAgyPath);
   const agyProjects = readAgyProjects(env.BRIDGE_AGY_PROJECTS);
   const openCodePath = readOpenCodePath(env.OPENCODE_PATH);
-  const stateDir = readStateDirectory(env.BRIDGE_STATE_DIRECTORY);
+  const stateDir = readStateDirectory(env.BRIDGE_STATE_DIRECTORY || (toolProfile === "codex" ? path16.join(os6.homedir(), ".agy-mcp-for-codex") : void 0));
   const configurationIssues = [
     ...stateDir.issues,
     ...preauthorized.issues,
@@ -39776,7 +39978,7 @@ function loadConfig(env = process.env) {
     ...antiAiCraftSetting.antiAiCraftOptOutRequested ? { antiAiCraftOptOutRequested: true } : {},
     ...antiAiCraftDir.antiAiCraftDirectory ? { antiAiCraftDirectory: antiAiCraftDir.antiAiCraftDirectory } : {},
     ...antiAiCraftDir.antiAiCraftDirectoryInvalid ? { antiAiCraftDirectoryInvalid: true } : {},
-    toolProfile: toolProfileSchema.parse(env.BRIDGE_TOOL_PROFILE ?? "full"),
+    toolProfile,
     preauthorizedIntegrationRoots: preauthorized.roots,
     configurationIssues,
     customRoles: customRoles.customRoles,
@@ -58869,6 +59071,9 @@ var Protocol = class {
       this.setRequestHandler(GetTaskPayloadRequestSchema, async (request, extra) => {
         const handleTaskResult = async () => {
           const taskId = request.params.taskId;
+          if (!await this._taskStore.getTask(taskId, extra.sessionId)) {
+            throw new McpError(ErrorCode.InvalidParams, `Task not found: ${taskId}`);
+          }
           if (this._taskMessageQueue) {
             let queuedMessage;
             while (queuedMessage = await this._taskMessageQueue.dequeue(taskId, extra.sessionId)) {
@@ -58899,12 +59104,12 @@ var Protocol = class {
             throw new McpError(ErrorCode.InvalidParams, `Task not found: ${taskId}`);
           }
           if (!isTerminal(task2.status)) {
-            await this._waitForTaskUpdate(taskId, extra.signal);
+            await this._waitForTaskUpdate(taskId, extra.signal, extra.sessionId);
             return await handleTaskResult();
           }
           if (isTerminal(task2.status)) {
             const result = await this._taskStore.getTaskResult(taskId, extra.sessionId);
-            this._clearTaskQueue(taskId);
+            this._clearTaskQueue(taskId, extra.sessionId);
             return {
               ...result,
               _meta: {
@@ -58941,7 +59146,7 @@ var Protocol = class {
             throw new McpError(ErrorCode.InvalidParams, `Cannot cancel task in terminal status: ${task2.status}`);
           }
           await this._taskStore.updateTaskStatus(request.params.taskId, "cancelled", "Client cancelled task execution.", extra.sessionId);
-          this._clearTaskQueue(request.params.taskId);
+          this._clearTaskQueue(request.params.taskId, extra.sessionId);
           const cancelledTask = await this._taskStore.getTask(request.params.taskId, extra.sessionId);
           if (!cancelledTask) {
             throw new McpError(ErrorCode.InvalidParams, `Task not found after cancellation: ${request.params.taskId}`);
@@ -59069,6 +59274,19 @@ var Protocol = class {
     const handler = this._requestHandlers.get(request.method) ?? this.fallbackRequestHandler;
     const capturedTransport = this._transport;
     const relatedTaskId = request.params?._meta?.[RELATED_TASK_META_KEY]?.taskId;
+    const sessionId = capturedTransport?.sessionId;
+    const store = this._taskStore;
+    let relatedTaskFound = true;
+    let relatedTaskLookup;
+    if (relatedTaskId && store && this._taskMessageQueue && sessionId !== void 0) {
+      relatedTaskFound = false;
+      relatedTaskLookup = (async () => {
+        if (!await store.getTask(relatedTaskId, sessionId)) {
+          throw new McpError(ErrorCode.InvalidParams, `Task not found: ${relatedTaskId}`);
+        }
+        relatedTaskFound = true;
+      })();
+    }
     if (handler === void 0) {
       const errorResponse2 = {
         jsonrpc: "2.0",
@@ -59078,7 +59296,10 @@ var Protocol = class {
           message: "Method not found"
         }
       };
-      if (relatedTaskId && this._taskMessageQueue) {
+      if (relatedTaskId && relatedTaskLookup) {
+        const queuedError = { type: "error", message: errorResponse2, timestamp: Date.now() };
+        relatedTaskLookup.then(() => this._enqueueTaskMessage(relatedTaskId, queuedError, sessionId), () => capturedTransport?.send(errorResponse2)).catch((error62) => this._onerror(new Error(`Failed to send an error response: ${error62}`)));
+      } else if (relatedTaskId && this._taskMessageQueue) {
         this._enqueueTaskMessage(relatedTaskId, {
           type: "error",
           message: errorResponse2,
@@ -59129,7 +59350,10 @@ var Protocol = class {
       closeSSEStream: extra?.closeSSEStream,
       closeStandaloneSSEStream: extra?.closeStandaloneSSEStream
     };
-    Promise.resolve().then(() => {
+    (relatedTaskLookup ?? Promise.resolve()).then(() => {
+      if (relatedTaskLookup && abortController.signal.aborted) {
+        throw new McpError(ErrorCode.ConnectionClosed, "Request was cancelled");
+      }
       if (taskCreationParams) {
         this.assertTaskHandlerCapability(request.method);
       }
@@ -59164,7 +59388,7 @@ var Protocol = class {
           ...error62["data"] !== void 0 && { data: error62["data"] }
         }
       };
-      if (relatedTaskId && this._taskMessageQueue) {
+      if (relatedTaskId && this._taskMessageQueue && relatedTaskFound) {
         await this._enqueueTaskMessage(relatedTaskId, {
           type: "error",
           message: errorResponse2,
@@ -59644,7 +59868,7 @@ var Protocol = class {
       throw new Error("Cannot enqueue task message: taskStore and taskMessageQueue are not configured");
     }
     const maxQueueSize = this._options?.maxTaskQueueSize;
-    await this._taskMessageQueue.enqueue(taskId, message, sessionId, maxQueueSize);
+    await this._taskMessageQueue.enqueue(taskId, message, sessionId ?? this._transport?.sessionId, maxQueueSize);
   }
   /**
    * Clears the message queue for a task and rejects any pending request resolvers.
@@ -59673,12 +59897,13 @@ var Protocol = class {
    * Uses polling to check for updates at the task's configured poll interval.
    * @param taskId The task ID to wait for
    * @param signal Abort signal to cancel the wait
+   * @param sessionId Session of the request that waits, passed to the task store
    * @returns Promise that resolves when an update occurs or rejects if aborted
    */
-  async _waitForTaskUpdate(taskId, signal) {
+  async _waitForTaskUpdate(taskId, signal, sessionId) {
     let interval = this._options?.defaultTaskPollInterval ?? 1e3;
     try {
-      const task2 = await this._taskStore?.getTask(taskId);
+      const task2 = await this._taskStore?.getTask(taskId, sessionId);
       if (task2?.pollInterval) {
         interval = task2.pollInterval;
       }
@@ -60489,6 +60714,42 @@ var ExperimentalMcpServerTasks = class {
 };
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js
+function toolInputElementCount(value, max) {
+  let count3 = 0;
+  const stack = [value];
+  while (stack.length > 0) {
+    const node2 = stack.pop();
+    if (node2 === null || typeof node2 !== "object")
+      continue;
+    if (Array.isArray(node2)) {
+      for (const child of node2) {
+        if (++count3 > max)
+          return count3;
+        if (child !== null && typeof child === "object")
+          stack.push(child);
+      }
+    } else {
+      for (const key in node2) {
+        if (!Object.prototype.hasOwnProperty.call(node2, key))
+          continue;
+        if (++count3 > max)
+          return count3;
+        const child = node2[key];
+        if (child !== null && typeof child === "object")
+          stack.push(child);
+      }
+    }
+  }
+  return count3;
+}
+function resolveMaxToolInputElements(value) {
+  if (value === void 0 || value === Infinity)
+    return void 0;
+  if (typeof value !== "number" || Number.isNaN(value) || value < 1) {
+    throw new RangeError(`maxToolInputElements must be a number of at least 1, or Infinity, got ${String(value)}`);
+  }
+  return value;
+}
 var McpServer = class {
   constructor(serverInfo, options) {
     this._registeredResources = {};
@@ -60500,6 +60761,16 @@ var McpServer = class {
     this._resourceHandlersInitialized = false;
     this._promptHandlersInitialized = false;
     this.server = new Server(serverInfo, options);
+    this._maxToolInputElements = resolveMaxToolInputElements(options?.maxToolInputElements);
+    if (options?.capabilities?.tools) {
+      this.setToolRequestHandlers();
+    }
+    if (options?.capabilities?.resources) {
+      this.setResourceRequestHandlers();
+    }
+    if (options?.capabilities?.prompts) {
+      this.setPromptRequestHandlers();
+    }
   }
   /**
    * Access experimental features.
@@ -60630,12 +60901,15 @@ var McpServer = class {
    * Validates tool input arguments against the tool's input schema.
    */
   async validateToolInput(tool, args, toolName) {
+    if (this._maxToolInputElements !== void 0 && toolInputElementCount(args, this._maxToolInputElements) > this._maxToolInputElements) {
+      throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for tool ${toolName}: arguments contain more than the maximum of ${this._maxToolInputElements} elements`);
+    }
     if (!tool.inputSchema) {
       return void 0;
     }
     const inputObj = normalizeObjectSchema(tool.inputSchema);
     const schemaToParse = inputObj ?? tool.inputSchema;
-    const parseResult = await safeParseAsync3(schemaToParse, args);
+    const parseResult = await safeParseAsync3(schemaToParse, args ?? {});
     if (!parseResult.success) {
       const error62 = "error" in parseResult ? parseResult.error : "Unknown error";
       const errorMessage = getParseErrorMessage(error62);
@@ -60873,7 +61147,7 @@ var McpServer = class {
       }
       if (prompt.argsSchema) {
         const argsObj = normalizeObjectSchema(prompt.argsSchema);
-        const parseResult = await safeParseAsync3(argsObj, request.params.arguments);
+        const parseResult = await safeParseAsync3(argsObj, request.params.arguments ?? {});
         if (!parseResult.success) {
           const error62 = "error" in parseResult ? parseResult.error : "Unknown error";
           const errorMessage = getParseErrorMessage(error62);
@@ -63899,14 +64173,19 @@ function redactingTransport(transport) {
   return transport;
 }
 function createMcpServer(adapter, tasks, options = {}) {
+  const codex = tasks.toolProfile === "codex";
   const approvalInstructions = tasks.approvalMode === "auto" ? "On Windows, global sandbox ceilings default to automatic authorization for validated proposals in automatic mode (BRIDGE_APPROVAL_MODE=auto), or require human form confirmation when configured with BRIDGE_APPROVAL_MODE=ask; the MCP caller chooses only a narrower test selection, and delegated Gemini cannot authorize or change it. Report task.tokenUsage or black_gravity_usage to the user, identifying unavailable or partial counters; resumed CLI usage is cumulative and must not be summed repeatedly. Integration requires current verification and the reviewed SHA-256; under default automatic approval mode (BRIDGE_APPROVAL_MODE=auto), verified integration is authorized automatically without human forms. When configured with BRIDGE_APPROVAL_MODE=ask, human confirmation forms are always required even for previously preauthorized or remembered project roots. The original project changes only through verified integration." : "On Windows, human confirmation forms are always required to update global sandbox ceilings under BRIDGE_APPROVAL_MODE=ask; the MCP caller chooses only a narrower test selection, and delegated Gemini cannot authorize or change it. Report task.tokenUsage or black_gravity_usage to the user, identifying unavailable or partial counters; resumed CLI usage is cumulative and must not be summed repeatedly. Integration requires current verification and the reviewed SHA-256; human confirmation forms are always required under BRIDGE_APPROVAL_MODE=ask, even if projects were previously preauthorized in server configuration or remembered. The original project changes only through confirmed integration.";
   const instructions = "For normal delegation prefer deliveryMode messages: wait returns compact public questions, blockers and final result references instead of tool history; use chunk readers for details. Omission preserves legacy events. Carry cursorMode with the previous delivery mode when waiting so a delivery mode change resets the cursor safely. Messages are agy-reported data, not verification or permission approval. Define acceptanceCriteria for every requirement before a write task. Tasks run with agy --sandbox in a temporary copy filtered by Git ignores; includePaths narrows it. Planner and reviewer roles use read-only mode. CLI SUCCESS and completed mean execution ended; prove requirements against actual artifacts and grounded review with black_gravity_verify before claiming completion. Read previews with includePatch false and results with includeResult false, then use the chunk readers for all required content. Run actual tests with black_gravity_test and inspect receipts, exit codes and stale evidence. " + approvalInstructions;
-  const server = new McpServer({ name: "black-gravity", version: "0.9.0", icons: SERVER_ICONS }, { instructions });
+  const codexInstructions = "Codex coordinates the work. Delegate a bounded request to Antigravity, with a project root and relevant paths. Prefer plan for a second opinion. Use accept-edits for implementation in an isolated copy from committed Git HEAD and define testable acceptance criteria. Antigravity receives scoped file tools. Codex handles commands and test execution. Follow antigravity_wait until ready, keeping its cursor. Read the result and preview implementation changes using their bounded readers. Treat messages and model-reported checks as evidence to verify. Independently review the patch and run relevant tests before presenting changes for approval.";
+  const identity = codex ? { name: "agy-mcp-for-codex", version: "0.1.0" } : { name: "black-gravity", version: "0.9.0", icons: SERVER_ICONS };
+  const server = new McpServer(identity, { instructions: codex ? codexInstructions : instructions });
   const statelessTools = /* @__PURE__ */ new Set(["black_gravity_health", "black_gravity_capabilities", "black_gravity_list_models", "black_gravity_resolve_model", "black_gravity_roles"]);
   const originalRegisterTool = server.registerTool.bind(server);
   server.registerTool = ((name, ...args) => {
     const row = toolAnnotationRow(name);
-    args[0] = { ...args[0], title: row.title, annotations: toolAnnotations(name) };
+    const definition = args[0];
+    const description = codex && typeof definition.description === "string" ? definition.description.replace(/black_gravity_\w+/g, (match) => codexToolNames[match] ?? match) : definition.description;
+    args[0] = { ...definition, description, title: row.title, annotations: toolAnnotations(name) };
     if (!statelessTools.has(name)) {
       const handlerIndex = args.length - 1;
       const handler = args[handlerIndex];
@@ -63914,13 +64193,14 @@ function createMcpServer(adapter, tasks, options = {}) {
         const originalHandler = handler;
         args[handlerIndex] = async (...handlerArgs) => {
           if (!tasks.isStateDirectoryUsable()) {
-            return failure2(new BridgeError("INVALID_STATE_DIRECTORY", "BRIDGE_STATE_DIRECTORY is invalid. See configurationIssues in black_gravity_health."));
+            const healthTool = codex ? codexToolNames.black_gravity_health : "black_gravity_health";
+            return failure2(new BridgeError("INVALID_STATE_DIRECTORY", `BRIDGE_STATE_DIRECTORY is invalid. See configurationIssues in ${healthTool}.`));
           }
           return originalHandler(...handlerArgs);
         };
       }
     }
-    return originalRegisterTool(name, ...args);
+    return originalRegisterTool(codex ? codexToolNames[name] : name, ...args);
   });
   const configuredRoleSchema = external_exports.enum(tasks.roles().map((role) => role.name));
   const waitCommand = (args = []) => options.waitCommand ? {
@@ -63956,7 +64236,7 @@ function createMcpServer(adapter, tasks, options = {}) {
         ...tasks.isStateDirectoryUsable() ? { quarantinedTasks: tasks.currentQuarantinedTasks() } : {},
         windowsRuntime: await tasks.windowsRuntimeStatus(),
         testExecutor: tasks.testExecutorStatus(),
-        antiAiCraft: await tasks.antiAiCraftStatus(),
+        ...!codex ? { antiAiCraft: await tasks.antiAiCraftStatus() } : {},
         executors,
         ...tasks.isStateDirectoryUsable() ? waitCommand() : {},
         bridgeLimitations: {
@@ -64190,7 +64470,38 @@ function createMcpServer(adapter, tasks, options = {}) {
     const task2 = await tasks.run(args);
     return { task: task2, ...waitCommand([task2.taskId]) };
   };
-  if (toolEnabled(tasks.toolProfile, "black_gravity_run"))
+  const delegatedPrompt = {
+    prompt: external_exports.string().trim().min(1),
+    timeout_seconds: external_exports.number().int().min(1).max(86400).optional()
+  };
+  if (codex)
+    server.registerTool("black_gravity_run", {
+      outputSchema: outputSchemas.black_gravity_run,
+      description: "Delegate a task at the absolute Git root cwd. Plan is read-only and sees eligible working-tree files. accept-edits starts from committed HEAD in an isolated copy. Returns a task ID immediately.",
+      inputSchema: external_exports.object({
+        ...delegatedPrompt,
+        cwd: external_exports.string().min(1),
+        mode: external_exports.enum(["plan", "accept-edits"]).optional(),
+        includePaths: runSchema.includePaths,
+        model: runSchema.model,
+        acceptanceCriteria: criteriaSchema.optional()
+      }).strict()
+    }, async ({ cwd, mode, timeout_seconds, ...args }) => safe(async () => {
+      const write = mode === "accept-edits";
+      const { task: task2, ...wait } = await startTask({
+        ...args,
+        provider: tasks.executorIdentity.provider,
+        workingDirectory: cwd,
+        timeoutSeconds: timeout_seconds,
+        deliveryMode: "messages",
+        mode: write ? "write" : "read-only",
+        role: write ? "implementer" : "reviewer",
+        allowedTools: write ? ["view_file", "write_to_file", "replace_file_content", "multi_replace_file_content"] : ["view_file"],
+        mcpServers: []
+      });
+      return { task: clientTask(task2), ...wait };
+    })());
+  else if (toolEnabled(tasks.toolProfile, "black_gravity_run"))
     server.registerTool("black_gravity_run", {
       outputSchema: outputSchemas.black_gravity_run,
       description: "Copy non-ignored project files to a temporary directory and run agy --sandbox there. includePaths narrows copied files or folders. Returns a taskId; source is unchanged.",
@@ -64213,7 +64524,22 @@ function createMcpServer(adapter, tasks, options = {}) {
         ...wait
       };
     })());
-  if (toolEnabled(tasks.toolProfile, "black_gravity_resume"))
+  if (codex)
+    server.registerTool("black_gravity_resume", {
+      outputSchema: outputSchemas.black_gravity_resume,
+      description: "Continue a completed task by task ID. Reuses the original project, isolated copy, review or implementation mode, and acceptance criteria.",
+      inputSchema: external_exports.object({ taskId: external_exports.string().uuid(), ...delegatedPrompt }).strict()
+    }, async ({ taskId, prompt, timeout_seconds }) => safe(async () => {
+      const previous = tasks.status(taskId);
+      const task2 = await tasks.resume({
+        workingDirectory: previous.workingDirectory,
+        prompt,
+        timeoutSeconds: timeout_seconds,
+        deliveryMode: "messages"
+      }, taskId);
+      return { task: clientTask(task2), ...waitCommand([task2.taskId]) };
+    })());
+  else if (toolEnabled(tasks.toolProfile, "black_gravity_resume"))
     server.registerTool("black_gravity_resume", {
       outputSchema: outputSchemas.black_gravity_resume,
       description: "Continue a completed session in its existing isolated copy. Pass exactly one: taskId (preferred) or a sessionId obtained from black_gravity_status. A task that is unknown, running, failed (except TEST_FAILED), integrated or from another project is refused before anything starts.",
@@ -67473,7 +67799,9 @@ var TaskManager = class {
         throw new BridgeError("INVALID_CRITERIA", "A resumed task retains its original acceptance criteria");
       if ((previous || contextSource) && options.skills !== void 0)
         throw new BridgeError("INVALID_SKILLS", "Resume and handoff retain supplied skills; new bundles require a new task");
-      assertAntiAiCraftDirectoryUsable(this.config);
+      const useCraft = this.config.toolProfile !== "codex";
+      if (useCraft)
+        assertAntiAiCraftDirectoryUsable(this.config);
       const selectedModel = options.model !== void 0 ? options.model : previous ? previous.record.model : this.getModel(executor.identity.provider);
       const model = selectedModel === null ? void 0 : selectedModel;
       const role = roleSchema.parse(options.role ?? previous?.record.role ?? "implementer");
@@ -67487,11 +67815,11 @@ var TaskManager = class {
           throw new BridgeError("INVALID_MODE", "A resumed task must retain its original mode");
         await executor.validateWriteModel(model, workingDirectory, this.config.stateDirectory);
       }
-      if (previous || contextSource) {
+      if (useCraft && (previous || contextSource)) {
         options.craft = (previous ?? contextSource).options.craft;
         if (!options.craft)
           throw new BridgeError("CRAFT_REQUIRED", CRAFT_REQUIRED_MESSAGE);
-      } else if (!options.sessionId) {
+      } else if (useCraft && !options.sessionId) {
         const craft = await prepareCraft(this.config);
         const skills = mergePermanentSkills(craft.permanent, options.skills ?? []);
         if (!providedSkillsSchema.safeParse(skills).success)
@@ -69880,7 +70208,7 @@ var TaskManager = class {
             onPrepared: (info) => {
               preparationInfo = info;
             }
-          });
+          }, this.config.toolProfile === "codex" && record2.mode === "write");
           task2.workspacePrepared = true;
         } catch (error62) {
           if (!(error62 instanceof BridgeError && error62.code === "GIT_CLEANUP_UNVERIFIED")) {
@@ -70698,24 +71026,29 @@ var TaskManager = class {
     await verifyManagedCopy(project);
     await ensureAgentGuard(project, mode);
     await assertNoAgentConfigInCopy(project, mode);
-    await verifyCraftSelection(options.craft, providedSkills, isOpenCodeDelivery);
+    if (this.config.toolProfile !== "codex")
+      await verifyCraftSelection(options.craft, providedSkills, isOpenCodeDelivery);
     const permanent = providedSkills.filter((skill) => PERMANENT_SKILLS.includes(skill.name.toLowerCase()));
-    const craftLoad = {
+    const craftLoad = options.craft ? {
       prepared: permanent.map(({ name, sha256 }) => ({ name, sha256 })),
       delivered: [],
       initListing: "not-observed",
       observedLoad: "not-observed"
-    };
+    } : void 0;
     record2.craftLoad = craftLoad;
     const effectiveAgyPolicy = project.executionPolicy?.policy ?? options.agentPolicy;
-    if (deliveryRole && isAgyExecutor && effectiveAgyPolicy && !effectiveAgyPolicy.nativeTools.includes("view_file")) {
+    if (craftLoad && deliveryRole && isAgyExecutor && effectiveAgyPolicy && !effectiveAgyPolicy.nativeTools.includes("view_file")) {
       throw new BridgeError("CRAFT_REQUIRED", "The task\u2019s effective agy tool policy does not allow view_file (or its read_file alias) for the mandatory Anti-AI Craft definitions and references");
     }
-    if (isOpenCodeDelivery)
+    if (craftLoad && isOpenCodeDelivery)
       executor.assertCraftReadable(permanent.flatMap((skill) => skill.files.map((file3) => file3.path)), mode);
     if (role.baseRole === "reviewer" && mode !== "read-only")
       throw new BridgeError("INVALID_ROLE", "Reviewer delivery requires read-only mode");
     options = { ...options, role: role.name, roleDefinition: role, mode, acceptanceCriteria: record2.acceptanceCriteria, providedSkills };
+    if (this.config.toolProfile === "codex") {
+      const paths2 = project.includedFiles.slice(0, 24);
+      options.prompt += "\n\nUse native file tools directly on the requested paths. Codex handles shell commands and tests. Copy paths, supplied as data: " + JSON.stringify(paths2) + (project.includedFiles.length > paths2.length ? " (first 24 paths)" : "") + ".";
+    }
     const prompt = isOpenCodeDelivery ? taskPrompt(options, this.config.maxPromptChars, "opencode") : !isAgyExecutor && options.handoff && !options.sessionId ? options.prompt + handoffContext(options.handoff) : options.prompt;
     let styles;
     let boms;
@@ -70861,7 +71194,7 @@ var TaskManager = class {
             this.events.append(record2.taskId, type, data, raw);
           },
           onInit: (init) => {
-            if (Array.isArray(init.skills)) {
+            if (craftLoad && Array.isArray(init.skills)) {
               const listed = [];
               for (const entry2 of init.skills) {
                 if (listed.length >= 64)
@@ -70872,7 +71205,7 @@ var TaskManager = class {
               }
               craftLoad.initListing = "listed";
               craftLoad.listed = listed;
-            } else {
+            } else if (craftLoad) {
               craftLoad.initListing = "not-exposed";
               delete craftLoad.listed;
             }
@@ -71005,7 +71338,7 @@ var TaskManager = class {
       record2.sessionId = result.session.id;
     const delivery = result.promptDelivery;
     const expectedTransport = isAgyExecutor ? "agy-stream-json-stdin" : isOpenCodeDelivery ? "opencode-run-stdin" : void 0;
-    if (delivery && delivery.transport === expectedTransport && delivery.sessionId === record2.sessionId) {
+    if (craftLoad && delivery && delivery.transport === expectedTransport && delivery.sessionId === record2.sessionId) {
       craftLoad.delivery = delivery;
       craftLoad.delivered = craftLoad.prepared;
     }
@@ -71970,18 +72303,19 @@ function permissionPlan(preset, profile, deny) {
     if (!toolEnabled(profile, name)) {
       continue;
     }
-    if (denySet.has(name)) {
-      plan.deny.push(name);
+    const publicName = profile === "codex" ? codexToolNames[name] : name;
+    if (denySet.has(publicName)) {
+      plan.deny.push(publicName);
     } else if (preset === "connector") {
       if (TOOL_ANNOTATIONS[name].readOnlyHint) {
-        plan.allow.push(name);
+        plan.allow.push(publicName);
       } else {
-        plan.ask.push(name);
+        plan.ask.push(publicName);
       }
     } else if (DELEGATION_ASK_TOOLS.has(name)) {
-      plan.ask.push(name);
+      plan.ask.push(publicName);
     } else {
-      plan.allow.push(name);
+      plan.allow.push(publicName);
     }
   }
   return plan;
@@ -72004,7 +72338,7 @@ disabled_tools = [${disabled}]`);
   }
   const allowSet = new Set(plan.allow);
   const askSet = new Set(plan.ask);
-  for (const tool of Object.keys(TOOL_ANNOTATIONS)) {
+  for (const tool of [...Object.keys(TOOL_ANNOTATIONS), ...Object.values(codexToolNames)]) {
     if (allowSet.has(tool)) {
       blocks.push(`[mcp_servers.${serverName}.tools.${tool}]
 approval_mode = "approve"`);
@@ -72016,7 +72350,7 @@ approval_mode = "prompt"`);
   return blocks.join("\n\n") + "\n";
 }
 var SERVER_NAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-function runPermissionsCommand(args, write, writeError) {
+function runPermissionsCommand(args, write, writeError, defaultProfile = "full") {
   function refuse(message) {
     writeError(`black-gravity permissions: ${message}
 `);
@@ -72034,7 +72368,7 @@ function runPermissionsCommand(args, write, writeError) {
     const arg = args[i];
     if (arg === "--help" || arg === "-h") {
       if (args.length === 1) {
-        write("Usage: black-gravity permissions --host <claude-code|codex> [options]\n\nPrints a host permission block generated from the tool annotations table.\nThis command only prints to stdout and never writes any file.\n\nOptions:\n  --host <claude-code|codex>                     Target host format (required)\n  --preset <connector|delegation>                Permission preset (default: connector)\n  --profile <full|query|review|implementation>   Tool profile (default: full)\n  --server-name <name>                           MCP server name (default: black-gravity)\n  --deny <tool>                                  Deny a tool (repeatable)\n  -h, --help                                     Show this help message\n");
+        write("Usage: black-gravity permissions --host <claude-code|codex> [options]\n\nPrints a host permission block generated from the tool annotations table.\nThis command only prints to stdout and never writes any file.\n\nOptions:\n  --host <claude-code|codex>                     Target host format (required)\n  --preset <connector|delegation>                Permission preset (default: connector)\n  --profile <full|query|review|implementation|codex> Tool profile\n  --server-name <name>                           MCP server name\n  --deny <tool>                                  Deny a tool (repeatable)\n  -h, --help                                     Show this help message\n");
         return 0;
       }
       return refuse("Option --help cannot be combined with other arguments");
@@ -72075,14 +72409,14 @@ function runPermissionsCommand(args, write, writeError) {
   }
   const effectivePreset = preset ?? "connector";
   const profile = singularOptions["--profile"];
-  const effectiveProfileString = profile ?? "full";
+  const effectiveProfileString = profile ?? defaultProfile;
   const profileParsed = toolProfileSchema.safeParse(effectiveProfileString);
   if (!profileParsed.success) {
-    return refuse(`Invalid profile: ${effectiveProfileString}. Expected one of: full, query, review, implementation`);
+    return refuse(`Invalid profile: ${effectiveProfileString}. Expected one of: ${toolProfileSchema.options.join(", ")}`);
   }
   const effectiveProfile = profileParsed.data;
   const serverName = singularOptions["--server-name"];
-  const effectiveServerName = serverName ?? "black-gravity";
+  const effectiveServerName = serverName ?? (effectiveProfile === "codex" ? "antigravity" : "black-gravity");
   if (!SERVER_NAME_REGEX.test(effectiveServerName)) {
     return refuse(`Invalid server name: ${effectiveServerName}. Must match ${SERVER_NAME_REGEX}`);
   }
@@ -72099,10 +72433,11 @@ function runPermissionsCommand(args, write, writeError) {
       }
       toolName = raw.slice(expectedPrefix.length);
     }
-    if (!Object.hasOwn(TOOL_ANNOTATIONS, toolName)) {
+    const originalName = effectiveProfile === "codex" ? Object.keys(codexToolNames).find((name) => codexToolNames[name] === toolName) : toolName;
+    if (!originalName || !Object.hasOwn(TOOL_ANNOTATIONS, originalName)) {
       return refuse(`Unknown tool "${toolName}"`);
     }
-    if (!toolEnabled(effectiveProfile, toolName)) {
+    if (!toolEnabled(effectiveProfile, originalName)) {
       return refuse(`Tool "${toolName}" is not available in the "${effectiveProfile}" profile`);
     }
     if (!seenDeny.has(toolName)) {
@@ -72118,13 +72453,17 @@ function runPermissionsCommand(args, write, writeError) {
 
 // dist/src/index.js
 var command = process.argv.slice(2);
+var codexProfile = command[0] === "--codex";
+if (codexProfile)
+  command.shift();
+var configEnvironment = codexProfile ? { ...process.env, BRIDGE_TOOL_PROFILE: "codex" } : process.env;
 async function runtimeCommand() {
   if (command.length === 0)
     return false;
   if (command.length !== 1 || command[0] !== "--prepare-windows-runtime" && command[0] !== "--windows-runtime-status") {
     throw new Error("Expected exactly one startup command: --prepare-windows-runtime, --windows-runtime-status, wait <taskId>, or permissions --host <host>");
   }
-  const config2 = loadConfig();
+  const config2 = loadConfig(configEnvironment);
   if (command[0] === "--windows-runtime-status") {
     process.stdout.write(JSON.stringify(await portableNodeStatus(config2.windowsNodeRuntime, config2.windowsNodeCacheDirectory, void 0, { cacheDirectoryInvalid: config2.windowsNodeCacheDirectoryInvalid })) + "\n");
     return true;
@@ -72143,7 +72482,7 @@ async function runtimeCommand() {
 if (command[0] === "wait") {
   process.exitCode = await runWaitCommand(command.slice(1), process.env, (line) => process.stdout.write(line + "\n"));
 } else if (command[0] === "permissions") {
-  process.exitCode = runPermissionsCommand(command.slice(1), (text) => process.stdout.write(text), (text) => process.stderr.write(text));
+  process.exitCode = runPermissionsCommand(command.slice(1), (text) => process.stdout.write(text), (text) => process.stderr.write(text), codexProfile ? "codex" : "full");
 } else if (!await runtimeCommand()) {
   let reportMaintenance2 = function(problem) {
     if (problem !== void 0)
@@ -72153,7 +72492,7 @@ if (command[0] === "wait") {
     return serverClose ??= server.close();
   };
   reportMaintenance = reportMaintenance2, closeServer = closeServer2;
-  const loaded = loadConfig();
+  const loaded = loadConfig(configEnvironment);
   const config2 = await migrateDefaultStateSettling(loaded, process.env, async (legacy) => {
     if (process.platform !== "win32" || loaded.testExecutor !== "windows-lpac")
       throw new Error("the Windows executor is not available in this configuration");

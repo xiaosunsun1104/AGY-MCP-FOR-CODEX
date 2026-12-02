@@ -1513,7 +1513,8 @@ export class TaskManager {
       if (previous && options.includePaths !== undefined) throw new BridgeError('INVALID_INCLUDE_PATH', 'A resumed task reuses its original file selection');
       if (previous && options.acceptanceCriteria !== undefined) throw new BridgeError('INVALID_CRITERIA', 'A resumed task retains its original acceptance criteria');
       if ((previous || contextSource) && options.skills !== undefined) throw new BridgeError('INVALID_SKILLS', 'Resume and handoff retain supplied skills; new bundles require a new task');
-      assertAntiAiCraftDirectoryUsable(this.config);
+      const useCraft = this.config.toolProfile !== 'codex';
+      if (useCraft) assertAntiAiCraftDirectoryUsable(this.config);
       const selectedModel = options.model !== undefined ? options.model : previous ? previous.record.model : this.getModel(executor.identity.provider);
       const model = selectedModel === null ? undefined : selectedModel;
       const role = roleSchema.parse(options.role ?? previous?.record.role ?? 'implementer');
@@ -1526,10 +1527,10 @@ export class TaskManager {
         await executor.validateWriteModel(model, workingDirectory, this.config.stateDirectory);
       }
       // Resumes and handoffs keep the snapshot they started with; only new sessions resolve the installed one.
-      if (previous || contextSource) {
+      if (useCraft && (previous || contextSource)) {
         options.craft = (previous ?? contextSource)!.options.craft;
         if (!options.craft) throw new BridgeError('CRAFT_REQUIRED', CRAFT_REQUIRED_MESSAGE);
-      } else if (!options.sessionId) {
+      } else if (useCraft && !options.sessionId) {
         const craft = await prepareCraft(this.config);
         const skills = mergePermanentSkills(craft.permanent, options.skills ?? []);
         if (!providedSkillsSchema.safeParse(skills).success) throw new BridgeError('INVALID_SKILL_INPUT', 'The two permanent Anti-AI Craft skills plus supplied skills exceed the bundle limits');
@@ -3709,6 +3710,7 @@ export class TaskManager {
               taskId: record.taskId,
               onPrepared: info => { preparationInfo = info; },
             },
+            this.config.toolProfile === 'codex' && record.mode === 'write',
           );
           task.workspacePrepared = true;
         } catch (error) {
@@ -4527,22 +4529,28 @@ export class TaskManager {
     await verifyManagedCopy(project);
     await ensureAgentGuard(project, mode);
     await assertNoAgentConfigInCopy(project, mode);
-    await verifyCraftSelection(options.craft, providedSkills, isOpenCodeDelivery);
+    if (this.config.toolProfile !== 'codex') await verifyCraftSelection(options.craft, providedSkills, isOpenCodeDelivery);
     const permanent = providedSkills.filter(skill => PERMANENT_SKILLS.includes(skill.name.toLowerCase()));
-    const craftLoad: NonNullable<TaskRecord['craftLoad']> = {
+    const craftLoad: TaskRecord['craftLoad'] = options.craft ? {
       prepared: permanent.map(({ name, sha256 }) => ({ name, sha256 })),
       delivered: [],
       initListing: 'not-observed',
       observedLoad: 'not-observed',
-    };
+    } : undefined;
     record.craftLoad = craftLoad;
     const effectiveAgyPolicy = project.executionPolicy?.policy ?? options.agentPolicy;
-    if (deliveryRole && isAgyExecutor && effectiveAgyPolicy && !effectiveAgyPolicy.nativeTools.includes('view_file')) {
+    if (craftLoad && deliveryRole && isAgyExecutor && effectiveAgyPolicy && !effectiveAgyPolicy.nativeTools.includes('view_file')) {
       throw new BridgeError('CRAFT_REQUIRED', 'The task’s effective agy tool policy does not allow view_file (or its read_file alias) for the mandatory Anti-AI Craft definitions and references');
     }
-    if (isOpenCodeDelivery) executor.assertCraftReadable(permanent.flatMap(skill => skill.files.map(file => file.path)), mode);
+    if (craftLoad && isOpenCodeDelivery) executor.assertCraftReadable(permanent.flatMap(skill => skill.files.map(file => file.path)), mode);
     if (role.baseRole === 'reviewer' && mode !== 'read-only') throw new BridgeError('INVALID_ROLE', 'Reviewer delivery requires read-only mode');
     options = { ...options, role: role.name, roleDefinition: role, mode, acceptanceCriteria: record.acceptanceCriteria, providedSkills };
+    if (this.config.toolProfile === 'codex') {
+      const paths = project.includedFiles.slice(0, 24);
+      options.prompt += '\n\nUse native file tools directly on the requested paths. Codex handles shell commands and tests. ' +
+        'Copy paths, supplied as data: ' + JSON.stringify(paths) +
+        (project.includedFiles.length > paths.length ? ' (first 24 paths)' : '') + '.';
+    }
     const prompt = isOpenCodeDelivery ? taskPrompt(options, this.config.maxPromptChars, 'opencode')
       : !isAgyExecutor && options.handoff && !options.sessionId ? options.prompt + handoffContext(options.handoff)
       : options.prompt;
@@ -4683,7 +4691,7 @@ export class TaskManager {
             this.events.append(record.taskId, type, data, raw);
           },
           onInit: init => {
-            if (Array.isArray(init.skills)) {
+            if (craftLoad && Array.isArray(init.skills)) {
               const listed: string[] = [];
               for (const entry of init.skills) {
                 if (listed.length >= 64) break;
@@ -4696,7 +4704,7 @@ export class TaskManager {
               }
               craftLoad.initListing = 'listed';
               craftLoad.listed = listed;
-            } else {
+            } else if (craftLoad) {
               craftLoad.initListing = 'not-exposed';
               delete craftLoad.listed;
             }
@@ -4817,7 +4825,7 @@ export class TaskManager {
     if (result.session && !record.sessionId) record.sessionId = result.session.id;
     const delivery = result.promptDelivery;
     const expectedTransport = isAgyExecutor ? 'agy-stream-json-stdin' : isOpenCodeDelivery ? 'opencode-run-stdin' : undefined;
-    if (delivery && delivery.transport === expectedTransport && delivery.sessionId === record.sessionId) {
+    if (craftLoad && delivery && delivery.transport === expectedTransport && delivery.sessionId === record.sessionId) {
       craftLoad.delivery = delivery;
       craftLoad.delivered = craftLoad.prepared;
     }

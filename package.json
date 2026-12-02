@@ -1,22 +1,24 @@
 {
-  "name": "black-gravity",
-  "version": "0.9.0",
-  "description": "Black Gravity: an independent local MCP bridge for the official Google Antigravity CLI (agy), with isolated project copies and reviewed integration.",
+  "name": "agy-mcp-for-codex",
+  "version": "0.1.0",
+  "description": "A local MCP bridge for Codex-led collaboration with Google Antigravity.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Zythenth/black-gravity.git"
+    "url": "git+https://github.com/xiaosunsun1104/AGY-MCP-FOR-CODEX.git"
   },
-  "homepage": "https://github.com/Zythenth/black-gravity#readme",
+  "homepage": "https://github.com/xiaosunsun1104/AGY-MCP-FOR-CODEX#readme",
   "bugs": {
-    "url": "https://github.com/Zythenth/black-gravity/issues"
+    "url": "https://github.com/xiaosunsun1104/AGY-MCP-FOR-CODEX/issues"
   },
   "engines": {
     "node": ">=24"
   },
   "bin": {
+    "agy-mcp-for-codex": "bin/agy-mcp-for-codex.mjs",
     "black-gravity": "bin/black-gravity.mjs"
   },
   "files": [
+    "bin/agy-mcp-for-codex.mjs",
     "bin/black-gravity.mjs",
     "plugin/server.mjs",
     "plugin/.codex-plugin/plugin.json",
@@ -53,13 +55,13 @@
     "test:integration": "node tests/real-integration.mjs",
     "test:package": "node tests/package-integration.mjs",
     "prepack": "npm run build:plugin",
-    "start": "node dist/src/index.js"
+    "start": "node dist/src/index.js --codex"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.30.1",
-    "zod": "4.6.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "26.6.3",
     "esbuild": "0.28.2",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
   }
 }

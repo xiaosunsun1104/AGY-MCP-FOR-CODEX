@@ -1,7 +1,23 @@
 import { z } from 'zod';
 
-export const toolProfileSchema = z.enum(['full', 'query', 'review', 'implementation']);
+export const toolProfileSchema = z.enum(['full', 'query', 'review', 'implementation', 'codex']);
 export type ToolProfile = z.infer<typeof toolProfileSchema>;
+export const codexToolNames: Readonly<Record<string, string>> = {
+  black_gravity_health: 'antigravity_health',
+  black_gravity_list_models: 'antigravity_list_models',
+  black_gravity_run: 'antigravity_start',
+  black_gravity_resume: 'antigravity_continue',
+  black_gravity_status: 'antigravity_status',
+  black_gravity_tasks: 'antigravity_tasks',
+  black_gravity_wait: 'antigravity_wait',
+  black_gravity_result: 'antigravity_result',
+  black_gravity_read_result: 'antigravity_read_result',
+  black_gravity_preview: 'antigravity_preview',
+  black_gravity_read_patch: 'antigravity_read_patch',
+  black_gravity_verify: 'antigravity_verify',
+  black_gravity_cancel: 'antigravity_cancel',
+  black_gravity_discard: 'antigravity_discard',
+};
 const queryTools = new Set([
   'black_gravity_workflow_result', 'black_gravity_peer_receipts', 'black_gravity_wait_many', 'black_gravity_group_status', 'black_gravity_groups', 'black_gravity_group_wait', 'black_gravity_group_cancel',
   'black_gravity_memory_list', 'black_gravity_memory_read',
@@ -17,6 +33,7 @@ const queryTools = new Set([
 const reviewTools = new Set([...queryTools, 'black_gravity_preview', 'black_gravity_read_patch', 'black_gravity_verify']);
 
 export function toolEnabled(profile: ToolProfile, name: string): boolean {
+  if (profile === 'codex') return Object.hasOwn(codexToolNames, name);
   if (profile === 'full' || profile === 'implementation') return true;
   return (profile === 'query' ? queryTools : reviewTools).has(name);
 }

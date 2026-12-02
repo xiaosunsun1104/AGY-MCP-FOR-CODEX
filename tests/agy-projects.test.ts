@@ -14,7 +14,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { assertNoProtectedPatchPaths, buildAgentGuardFiles, isProtectedPatchPath } from '../src/agent-config.js';
 import { resolveAgentPolicy } from '../src/agent-policy.js';
 import { AgyExecutionAdapter, type AgyExecutionHooks, type AgyExecutionResult } from '../src/agy-execution-adapter.js';
-import { AgyProjectStore, assertNoCopyProjectConfig, inspectAgyProjectsRegistry, planAgyProjectLaunch, verifyAgyProjectCreation } from '../src/agy-projects.js';
+import { AgyProjectStore, assertNoCopyProjectConfig, inspectAgyProjectsRegistry, planAgyProjectLaunch, validateManagedProjectRecord, verifyAgyProjectCreation } from '../src/agy-projects.js';
 import { CliAdapter } from '../src/cli-adapter.js';
 import { DEFAULT_PROJECT_LIMITS, loadConfig } from '../src/config.js';
 import type { ExecutionRequest } from '../src/execution-contract.js';
@@ -109,6 +109,23 @@ function assertLaunch(launch: Launch, cwd: string, name = projectName, session?:
   assert.equal(launch.args.includes('--conversation'), session !== undefined);
   if (session) assert.equal(launch.args[launch.args.indexOf('--conversation') + 1], session);
 }
+
+test('registry accepts unrelated desktop display titles and a local Windows agy drive URI', async t => {
+  const f = await fixture(t);
+  await writeFile(f.projectFile('other-project'), JSON.stringify({
+    id: 'other-project', name: 'Desktop/Project', projectResources: {},
+  }));
+  const managed = f.metadata();
+  if (process.platform === 'win32') {
+    managed.projectResources.resources[0]!.folderUri = pathToFileURL(f.copy()).href.replace('file:///', 'file://');
+  }
+  await f.register(managed);
+  const records = inspectAgyProjectsRegistry(f.registry, true);
+  assert.equal(records.length, 2);
+  const target = records.find(record => record.id === managed.id)!;
+  const binding = validateManagedProjectRecord(target, copyIdentity(f.copy()), f.root);
+  assert.equal(binding.folderUri, managed.projectResources.resources[0]!.folderUri);
+});
 
 test('same repository reuses one manually registered project across server restart', async t => {
   const f = await fixture(t);

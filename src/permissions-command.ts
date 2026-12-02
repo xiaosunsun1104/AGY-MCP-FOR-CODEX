@@ -1,5 +1,5 @@
 import { TOOL_ANNOTATIONS } from './tool-annotations.js';
-import { toolEnabled, toolProfileSchema, type ToolProfile } from './tool-profiles.js';
+import { codexToolNames, toolEnabled, toolProfileSchema, type ToolProfile } from './tool-profiles.js';
 
 export const PERMISSION_HOSTS = ['claude-code', 'codex'] as const;
 export type PermissionHost = (typeof PERMISSION_HOSTS)[number];
@@ -36,18 +36,19 @@ export function permissionPlan(
     if (!toolEnabled(profile, name)) {
       continue;
     }
-    if (denySet.has(name)) {
-      plan.deny.push(name);
+    const publicName = profile === 'codex' ? codexToolNames[name]! : name;
+    if (denySet.has(publicName)) {
+      plan.deny.push(publicName);
     } else if (preset === 'connector') {
       if (TOOL_ANNOTATIONS[name]!.readOnlyHint) {
-        plan.allow.push(name);
+        plan.allow.push(publicName);
       } else {
-        plan.ask.push(name);
+        plan.ask.push(publicName);
       }
     } else if (DELEGATION_ASK_TOOLS.has(name)) {
-      plan.ask.push(name);
+      plan.ask.push(publicName);
     } else {
-      plan.allow.push(name);
+      plan.allow.push(publicName);
     }
   }
 
@@ -81,7 +82,7 @@ export function renderCodex(plan: PermissionPlan, serverName: string): string {
   const allowSet = new Set(plan.allow);
   const askSet = new Set(plan.ask);
 
-  for (const tool of Object.keys(TOOL_ANNOTATIONS)) {
+  for (const tool of [...Object.keys(TOOL_ANNOTATIONS), ...Object.values(codexToolNames)]) {
     if (allowSet.has(tool)) {
       blocks.push(`[mcp_servers.${serverName}.tools.${tool}]\napproval_mode = "approve"`);
     } else if (askSet.has(tool)) {
@@ -98,6 +99,7 @@ export function runPermissionsCommand(
   args: readonly string[],
   write: (text: string) => void,
   writeError: (text: string) => void,
+  defaultProfile: ToolProfile = 'full',
 ): number {
   function refuse(message: string): number {
     writeError(`black-gravity permissions: ${message}\n`);
@@ -125,8 +127,8 @@ export function runPermissionsCommand(
           'Options:\n' +
           '  --host <claude-code|codex>                     Target host format (required)\n' +
           '  --preset <connector|delegation>                Permission preset (default: connector)\n' +
-          '  --profile <full|query|review|implementation>   Tool profile (default: full)\n' +
-          '  --server-name <name>                           MCP server name (default: black-gravity)\n' +
+          '  --profile <full|query|review|implementation|codex> Tool profile\n' +
+          '  --server-name <name>                           MCP server name\n' +
           '  --deny <tool>                                  Deny a tool (repeatable)\n' +
           '  -h, --help                                     Show this help message\n',
         );
@@ -175,15 +177,15 @@ export function runPermissionsCommand(
   const effectivePreset: PermissionPreset = (preset as PermissionPreset | undefined) ?? 'connector';
 
   const profile = singularOptions['--profile'];
-  const effectiveProfileString = profile ?? 'full';
+  const effectiveProfileString = profile ?? defaultProfile;
   const profileParsed = toolProfileSchema.safeParse(effectiveProfileString);
   if (!profileParsed.success) {
-    return refuse(`Invalid profile: ${effectiveProfileString}. Expected one of: full, query, review, implementation`);
+    return refuse(`Invalid profile: ${effectiveProfileString}. Expected one of: ${toolProfileSchema.options.join(', ')}`);
   }
   const effectiveProfile: ToolProfile = profileParsed.data;
 
   const serverName = singularOptions['--server-name'];
-  const effectiveServerName = serverName ?? 'black-gravity';
+  const effectiveServerName = serverName ?? (effectiveProfile === 'codex' ? 'antigravity' : 'black-gravity');
   if (!SERVER_NAME_REGEX.test(effectiveServerName)) {
     return refuse(`Invalid server name: ${effectiveServerName}. Must match ${SERVER_NAME_REGEX}`);
   }
@@ -203,11 +205,14 @@ export function runPermissionsCommand(
       toolName = raw.slice(expectedPrefix.length);
     }
 
-    if (!Object.hasOwn(TOOL_ANNOTATIONS, toolName)) {
+    const originalName = effectiveProfile === 'codex'
+      ? Object.keys(codexToolNames).find(name => codexToolNames[name] === toolName)
+      : toolName;
+    if (!originalName || !Object.hasOwn(TOOL_ANNOTATIONS, originalName)) {
       return refuse(`Unknown tool "${toolName}"`);
     }
 
-    if (!toolEnabled(effectiveProfile, toolName)) {
+    if (!toolEnabled(effectiveProfile, originalName)) {
       return refuse(`Tool "${toolName}" is not available in the "${effectiveProfile}" profile`);
     }
 

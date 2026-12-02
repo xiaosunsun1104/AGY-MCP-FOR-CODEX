@@ -698,7 +698,73 @@ export async function copyVerifiedFile(
   }
 }
 
-export async function createProjectCopy(
+async function withCommittedTree<T>(
+  sourceDirectory: string,
+  includePaths: string[] | undefined,
+  limits: ProjectLimits,
+  operation: (directory: string, files: string[]) => Promise<T>,
+): Promise<T> {
+  await validateProjectRoot(sourceDirectory);
+  const commit = (await git(sourceDirectory, ['rev-parse', '--verify', 'HEAD^{commit}'])
+    .catch(() => { throw new BridgeError('ISOLATION_REQUIRES_GIT', 'Implementation requires a committed Git HEAD'); }))
+    .toString('ascii').trim();
+  const tree = await git(sourceDirectory, ['ls-tree', '-r', '-z', '-l', '--full-tree', commit]);
+  if (!isUtf8(tree)) throw new BridgeError('UNSAFE_PROJECT_PATH', 'Committed paths must be valid UTF-8');
+  const wanted = includePaths?.map(validRelative);
+  const entries = [];
+  let totalBytes = 0;
+  for (const row of splitNull(tree)) {
+    const tab = row.indexOf('\t');
+    const file = row.slice(tab + 1);
+    if (wanted && !wanted.some(item => item === file || file.startsWith(item + '/'))) continue;
+    const blob = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64}) +([0-9]+)$/.exec(row.slice(0, tab));
+    if (!blob || isAgentConfigPath(file)) continue;
+    if (validRelative(file) !== file || (process.platform === 'win32' && file.split('/').some(part => /[<>"|?*\x00-\x1f]|[. ]$/.test(part)))) {
+      throw new BridgeError('UNSAFE_PROJECT_PATH', 'Unsupported committed path: ' + file);
+    }
+    const size = Number(blob[3]);
+    totalBytes += size;
+    if (!Number.isSafeInteger(totalBytes) || totalBytes > limits.maxCopyBytes || entries.length >= limits.maxCopyFiles) {
+      throw new BridgeError('COPY_LIMIT_EXCEEDED', 'Committed snapshot exceeds the copy limits. Narrow includePaths.');
+    }
+    entries.push({ file, oid: blob[2]!, size, mode: blob[1] === '100755' ? 0o700 : 0o600 });
+  }
+
+  const tempRoot = await realpath(os.tmpdir());
+  const directory = await mkdtemp(path.join(tempRoot, 'agy-mcp-head-'));
+  try {
+    // Bound normal batches without imposing a smaller per-file limit than the copy policy.
+    for (let start = 0; start < entries.length;) {
+      let end = start;
+      let bytes = 0;
+      do { bytes += entries[end++]!.size + 128; }
+      while (end < entries.length && bytes + entries[end]!.size + 128 <= 8 * 1024 * 1024);
+      const batch = entries.slice(start, end);
+      const input = Buffer.from(batch.map(entry => entry.oid + '\n').join(''), 'ascii');
+      const blobs = await git(sourceDirectory, ['cat-file', '--batch'], input, [0], { maxOutputBytes: bytes });
+      let offset = 0;
+      for (const entry of batch) {
+        const header = `${entry.oid} blob ${entry.size}\n`;
+        const body = offset + header.length;
+        const next = body + entry.size;
+        if (blobs.toString('ascii', offset, body) !== header || blobs[next] !== 10) {
+          throw new BridgeError('GIT_OPERATION_FAILED', 'Git returned an invalid committed blob');
+        }
+        const target = path.join(directory, entry.file);
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, blobs.subarray(body, next), { flag: 'wx', mode: entry.mode });
+        offset = next + 1;
+      }
+      if (offset !== blobs.length) throw new BridgeError('GIT_OPERATION_FAILED', 'Git returned extra committed blob data');
+      start = end;
+    }
+    return await operation(directory, entries.map(entry => entry.file));
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+export function createProjectCopy(
   sourceDirectory: string,
   includePaths?: string[],
   onCreated?: (project: ProjectCopy) => void,
@@ -706,9 +772,27 @@ export async function createProjectCopy(
   skills: readonly ProvidedSkill[] = [],
   execution?: ExecutionPolicyRequest,
   workspace?: FixedWorkspaceOptions,
+  committedHead = false,
+): Promise<ProjectCopy> {
+  const copy = (inputDirectory: string, candidates?: string[]) => createProjectCopyFrom(
+    sourceDirectory, inputDirectory, candidates, includePaths, onCreated, limits, skills, execution, workspace,
+  );
+  return committedHead ? withCommittedTree(sourceDirectory, includePaths, limits, copy) : copy(sourceDirectory);
+}
+
+async function createProjectCopyFrom(
+  sourceDirectory: string,
+  inputDirectory: string,
+  candidates: string[] | undefined,
+  includePaths: string[] | undefined,
+  onCreated: ((project: ProjectCopy) => void) | undefined,
+  limits: ProjectLimits,
+  skills: readonly ProvidedSkill[],
+  execution: ExecutionPolicyRequest | undefined,
+  workspace: FixedWorkspaceOptions | undefined,
 ): Promise<ProjectCopy> {
   const prepareStartMs = performance.now();
-  const unignored = await enumerateGitCandidates(sourceDirectory);
+  const unignored = candidates ?? await enumerateGitCandidates(sourceDirectory);
 
   let candidatesToScan: string[];
   const wanted = includePaths === undefined ? undefined : includePaths.map(validRelative);
@@ -737,7 +821,7 @@ export async function createProjectCopy(
   }
 
   // Preflight only the selected candidates
-  const preflight = await preflightProjectFiles(sourceDirectory, candidatesToScan, limits);
+  const preflight = await preflightProjectFiles(inputDirectory, candidatesToScan, limits);
   const selected = preflight.eligible;
 
   let selectors: ProjectSelectorScope | undefined = 'all';
@@ -763,7 +847,7 @@ export async function createProjectCopy(
 
   let totalBytes = 0;
   for (const relative of selected) {
-    totalBytes += (await lstat(await checkedPath(sourceDirectory, relative, true))).size;
+    totalBytes += (await lstat(await checkedPath(inputDirectory, relative, true))).size;
     if (totalBytes > limits.maxCopyBytes) throw new BridgeError('COPY_LIMIT_EXCEEDED', `Copy exceeds ${limits.maxCopyBytes} bytes. Narrow includePaths.`);
   }
 
@@ -834,10 +918,10 @@ export async function createProjectCopy(
     onCreated?.(project);
     const budget = { remainingBytes: limits.maxCopyBytes };
     for (const relative of selected) {
-      const source = await checkedPath(sourceDirectory, relative, true);
+      const source = await checkedPath(inputDirectory, relative, true);
       const target = path.join(copyDirectory, ...relative.split('/'));
       const record = preflight.records.get(relative);
-      const hash = await copyVerifiedFile(source, target, relative, record, budget, 'SOURCE_CHANGED', sourceDirectory);
+      const hash = await copyVerifiedFile(source, target, relative, record, budget, 'SOURCE_CHANGED', inputDirectory);
       baseline.set(relative, hash);
     }
     totalBytes = limits.maxCopyBytes - budget.remainingBytes;

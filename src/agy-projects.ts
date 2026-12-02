@@ -21,6 +21,13 @@ export function selectableAgyProjectName(value: unknown): value is string {
   return validAgyProjectName(value) && !value.startsWith('-') && value.toLowerCase() !== 'default-cli-project';
 }
 
+function isRegistryDisplayName(value: unknown): value is string {
+  // Existing desktop projects may use a path-like display name. Only a selected bridge
+  // project needs to meet the stricter CLI argument and binding rules.
+  return typeof value === 'string' && value.length > 0 && value.length <= 256 &&
+    value === value.trim() && !/\p{Cc}/u.test(value);
+}
+
 export const agyProjectBindingSchema = z.object({
   id: z.string().refine(validAgyProjectName),
   name: z.string().refine(selectableAgyProjectName),
@@ -121,7 +128,7 @@ export function inspectAgyProjectsRegistry(directory: string, forCreation = fals
     const ids = new Set<string>();
     return entries.map(file => {
       const raw = readBoundedJson(path.join(directory, file), 1024 * 1024);
-      if (!isObject(raw) || !validAgyProjectName(raw.id) || !validAgyProjectName(raw.name) ||
+      if (!isObject(raw) || !validAgyProjectName(raw.id) || !isRegistryDisplayName(raw.name) ||
           file !== `${raw.id}.json` || ids.has(raw.id.toLowerCase())) throw new Error('Invalid project metadata');
       if (forCreation) {
         const project = raw.projectResources;
@@ -176,8 +183,11 @@ export function assertNoCopyProjectConfig(copyDirectory: string, allowMissing = 
 
 function localFolderPath(value: unknown): string | undefined {
   // Check the original spelling too: URL normalizes localhost and empty query/fragment delimiters.
-  if (typeof value !== 'string' || value.length > 32768 || !/^file:\/\/\/(?!\/)/i.test(value) ||
-      /[?#\\\s\p{Cc}]/u.test(value)) return undefined;
+  if (typeof value !== 'string' || value.length > 32768 || /[?#\\\s\p{Cc}]/u.test(value)) return undefined;
+  // Windows agy also writes file://C:/path for a local drive when creating projects.
+  const localUri = /^file:\/\/\/(?!\/)/i.test(value)
+    || (process.platform === 'win32' && /^file:\/\/[A-Za-z]:\//i.test(value));
+  if (!localUri) return undefined;
   try {
     const folder = fileURLToPath(value);
     if (path.isAbsolute(folder) && !folder.includes('\0')) return folder;
@@ -237,6 +247,7 @@ function referencesCopy(record: RegistryRecord, expected: string): boolean {
 }
 
 export function validateManagedProjectRecord(record: RegistryRecord, expected: string, sourceDirectory: string, pinned?: AgyProjectBinding): AgyProjectBinding {
+  if (!selectableAgyProjectName(record.name)) throw unverified('The selected Antigravity project name cannot be used by the CLI.');
   for (const [key, value] of Object.entries(record.raw)) {
     if (key === 'id' || key === 'name' || key === 'projectResources') continue;
     if (!['settings', 'permissions', 'grants', 'permissionGrants'].includes(key) ||

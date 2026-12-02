@@ -1,11 +1,11 @@
 {
-  "name": "black-gravity",
+  "name": "agy-mcp-for-codex",
   "interface": {
-    "displayName": "Black Gravity"
+    "displayName": "AGY-MCP FOR CODEX"
   },
   "plugins": [
     {
-      "name": "black-gravity",
+      "name": "agy-mcp-for-codex",
       "source": {
         "source": "local",
         "path": "./plugin"
