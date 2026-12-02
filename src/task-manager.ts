@@ -4547,9 +4547,10 @@ export class TaskManager {
     options = { ...options, role: role.name, roleDefinition: role, mode, acceptanceCriteria: record.acceptanceCriteria, providedSkills };
     if (this.config.toolProfile === 'codex') {
       const paths = project.includedFiles.slice(0, 24);
-      options.prompt += '\n\nUse native file tools directly on the requested paths. Codex handles shell commands and tests. ' +
+      options.prompt += '\n\nUse native file tools with paths relative to the current isolated folder. Codex handles shell commands and tests. ' +
         'Copy paths, supplied as data: ' + JSON.stringify(paths) +
-        (project.includedFiles.length > paths.length ? ' (first 24 paths)' : '') + '.';
+        (project.includedFiles.length > paths.length ? ' (first 24 paths)' : '') + '. ' +
+        'Use the contents of this copy as your source of truth for the current task.';
     }
     const prompt = isOpenCodeDelivery ? taskPrompt(options, this.config.maxPromptChars, 'opencode')
       : !isAgyExecutor && options.handoff && !options.sessionId ? options.prompt + handoffContext(options.handoff)

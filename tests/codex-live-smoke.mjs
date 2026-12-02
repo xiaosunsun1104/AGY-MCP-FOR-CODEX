@@ -81,13 +81,22 @@ try {
 
   const { task: write } = await call('start', {
     cwd, includePaths: ['example.mjs'], mode: 'accept-edits', timeout_seconds: 120,
-    prompt: 'Change only example.mjs so its exported value is 2. Keep the file as a one-line ES module. Use the file editor.',
-    acceptanceCriteria: [{ id: 'updated-value', description: 'Export value 2 from example.mjs' }],
+    prompt: 'Use the native file editor to change only relative path example.mjs in the current copy. The baseline exports value 1. Set the entire line to export const value = 2; with a final newline. Report any file-tool blocker.',
+    acceptanceCriteria: [{
+      id: 'updated-value', description: 'Export value 2 from example.mjs',
+      check: { kind: 'file-contains', path: 'example.mjs', text: 'export const value = 2;' },
+    }],
   });
   await waitFor(write.taskId);
   const preview = await call('preview', { taskId: write.taskId, includePatch: false });
   const patch = await call('read_patch', { taskId: write.taskId, expectedSha256: preview.sha256 });
-  assert.match(patch.text, /-export const value = 1;\n\+export const value = 2;/);
+  const diff = /-export const value = 1;\n\+export const value = 2;/;
+  if (!diff.test(patch.text)) {
+    const { task } = await call('result', { taskId: write.taskId, includeResult: false });
+    const report = await call('read_result', { taskId: write.taskId });
+    console.error(JSON.stringify({ deniedReads: task.deniedReads, report: report.text }));
+  }
+  assert.match(patch.text, diff);
   assert.equal(await readFile(target, 'utf8'), 'export const value = 9;\n');
   assert.equal(git('show', ':example.mjs').toString('utf8'), 'export const value = 7;\n');
   assert.deepEqual(git('status', '--porcelain=v1', '-z'), status);

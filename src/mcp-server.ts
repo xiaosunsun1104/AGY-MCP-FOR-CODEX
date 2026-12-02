@@ -94,7 +94,8 @@ export function createMcpServer(adapter: CliAdapter, tasks: TaskManager, options
     'Prefer plan for a second opinion. Use accept-edits for implementation in an isolated copy from committed Git HEAD and define testable acceptance criteria. ' +
     'Antigravity receives scoped file tools. Codex handles commands and test execution. ' +
     'Follow antigravity_wait until ready, keeping its cursor. Read the result and preview implementation changes using their bounded readers. ' +
-    'Treat messages and model-reported checks as evidence to verify. Independently review the patch and run relevant tests before presenting changes for approval.';
+    'Treat messages and model-reported checks as evidence to verify. A completed task can return an empty patch. ' +
+    'Check the patch and any denied reads before deciding whether the assignment needs a follow-up. Independently run relevant tests before presenting changes for approval.';
   const identity = codex ? { name: 'agy-mcp-for-codex', version: '0.1.0' } : { name: 'black-gravity', version: '0.9.0', icons: SERVER_ICONS };
   const server = new McpServer(identity, { instructions: codex ? codexInstructions : instructions });
   // Intercept tool registration: titles and annotations come from TOOL_ANNOTATIONS, and state-dependent tools immediately refuse when BRIDGE_STATE_DIRECTORY is invalid/degraded.
