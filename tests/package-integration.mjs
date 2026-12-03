@@ -25,7 +25,7 @@ const expectedFiles = [
   'plugin/skills/black-gravity/SKILL.md', 'plugin/skills/black-gravity/agents/openai.yaml',
   'plugin/skills/black-gravity/assets/icon-small.png', 'plugin/skills/black-gravity/assets/icon-large.png',
   ...['approval-modes', 'copy-and-execution', 'groups', 'models', 'private-memory', 'provided-skills', 'review-and-integration', 'roles', 'session-control', 'specialist-tools', 'token-usage', 'waiting', 'windows-sandbox', 'workflows'].map(name => `plugin/skills/black-gravity/references/${name}.md`),
-  'LICENSE', 'README.md', 'README.pt-BR.md', 'CHANGELOG.md', 'PRIVACY.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md',
+  'LICENSE', 'README.md', 'README.en.md', 'README.pt-BR.md', 'CHANGELOG.md', 'PRIVACY.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md',
   'plugin/anti-ai-craft/manifest.json', ...craft.files.map(file => 'plugin/anti-ai-craft/' + file.path),
 ].sort();
 

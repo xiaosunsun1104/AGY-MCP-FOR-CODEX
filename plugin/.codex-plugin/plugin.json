@@ -1,6 +1,6 @@
 {
   "name": "agy-mcp-for-codex",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A local MCP bridge for Codex-led collaboration with Google Antigravity.",
   "author": { "name": "xiaosunsun1104" },
   "mcpServers": "./.mcp.json",

@@ -1,6 +1,6 @@
 {
   "name": "agy-mcp-for-codex",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A local MCP bridge for Codex-led collaboration with Google Antigravity.",
   "repository": {
     "type": "git",
@@ -35,6 +35,7 @@
     "plugin/anti-ai-craft/",
     "LICENSE",
     "README.md",
+    "README.en.md",
     "CHANGELOG.md",
     "PRIVACY.md",
     "SECURITY.md",
@@ -49,6 +50,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-windows-helper.mjs",
     "build:plugin": "npm run build && node scripts/build-plugin.mjs",
+    "build:windows": "npm run build:plugin && powershell -NoProfile -File installers/build-windows.ps1",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "tsc --noEmit --noUnusedLocals --noUnusedParameters -p tsconfig.json",
     "test": "npm run build && node scripts/run-tests.mjs dist/tests/*.test.js",

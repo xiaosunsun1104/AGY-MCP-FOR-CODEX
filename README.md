@@ -1,55 +1,54 @@
 # AGY-MCP FOR CODEX
 
-A local MCP bridge for Codex-led collaboration with Google Antigravity. Codex scopes the job, gives Antigravity a focused assignment, and independently reviews its findings or patch. The bridge invokes Google's official `agy` CLI using its existing sign-in.
+**简体中文** · [English](README.en.md)
 
-## Install
+一个让 Codex 调用 Google Antigravity（反重力）的本地 MCP。Codex 负责拆任务、核实结果、运行测试和决定是否应用补丁。反重力可以协助审阅代码，或在独立副本中完成实现。
 
-Requires Node.js 24+, Git, local Codex, and the [official Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli). Sign in once in `agy`, then install the prebuilt plugin from GitHub:
+## 下载与安装
+
+打开 [最新 Release](https://github.com/xiaosunsun1104/AGY-MCP-FOR-CODEX/releases/latest)。使用前请安装 Node.js 24+、Git、本地 Codex 和 [官方 Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)，并在终端运行 `agy` 登录 Google。
+
+| 下载项 | 怎么用 |
+| --- | --- |
+| Windows 安装程序 | 双击文件名以 `-setup.exe` 结尾的文件，确认后安装到当前 Windows 用户并注册到 Codex。安装程序未签名。 |
+| 便携 ZIP | 解压到打算长期存放的目录，在该目录打开 PowerShell，运行下面两条命令。 |
+| Source code（源码） | 用来开发或自行构建。 |
+
+Release 中的 `SHA256SUMS.txt` 可用于核对 ZIP 和安装程序。
+
+```powershell
+$server = (Resolve-Path ./plugin/server.mjs).Path
+codex mcp add antigravity -- node $server --codex
+```
+
+## 通过 Codex 插件市场安装
 
 ```sh
 codex plugin marketplace add xiaosunsun1104/AGY-MCP-FOR-CODEX
 codex plugin add agy-mcp-for-codex@agy-mcp-for-codex
 ```
 
-Open a new local Codex chat in a Git project. For a first task, ask Codex to have Antigravity review a specific file, such as `README.md`. Use `antigravity_health` when diagnosing CLI or sign-in issues.
+选一种安装方式即可。装好后，在 Codex 里打开一个本地 Git 仓库并新建会话。如果 `agy` 装在非标准目录，手动注册 MCP 时可在 `--` 前加 `--env AGY_PATH=<绝对路径>`。需要移除独立 MCP 注册时，运行 `codex mcp remove antigravity`。
 
-### Install the standalone MCP from source
+## 在 Codex 里使用
 
-Run these commands from a local checkout of this repository:
+- **只读审阅**。可以指定文件或 diff。即使仓库没有未提交改动，也可以让反重力审阅指定文件。
+- **隔离实现**。反重力从已提交的 Git `HEAD` 创建独立副本并回传补丁。Codex 审阅和测试后，再决定是否应用。
+- **跟进任务**。Codex 可以等待、读取结果、续接会话或取消正在运行的任务。遇到 CLI 或登录问题时，用 `antigravity_health` 排查。
 
-```powershell
-npm.cmd ci
-npm.cmd run build:plugin
-$server = (Resolve-Path .\plugin\server.mjs).Path
-codex mcp add antigravity -- node $server --codex
-codex mcp list
-```
+直接使用 MCP 接口时，把 `antigravity_wait` 返回的 `nextCursor` 和 `deliveryMode` 分别传回 `after` 和 `cursorMode`。任务完成后，按消息中的 `reference.tool` 读取结果。
 
-On macOS or Linux, use `npm` and `codex mcp add antigravity -- node "$PWD/plugin/server.mjs" --codex`. If `agy` is installed outside the standard user directory and `PATH`, add `--env AGY_PATH=<absolute path>` before `--` in the registration command. `ANTIGRAVITY_CLI_PATH` also works for existing AGY_MCP_CODEX setups.
+> 让反重力只读审阅这个仓库的 README，等它返回后，由你逐条核实。
 
-Use one registration method. Start a new local Codex chat to load a standalone registration. Run `codex mcp remove antigravity` to remove that registration.
+委派任务时，选定的项目上下文可能会发送给 Google。桥接器的状态默认保存在 `~/.agy-mcp-for-codex`。从 Git 提取副本时会跳过符号链接和子模块。
 
-## Work with Antigravity
+## 开发与验证
 
-- **Review**. Ask Codex to delegate a second opinion on selected files or a diff. `antigravity_start` defaults to `mode: "plan"` and uses a copy of eligible working-tree files. For review of a precise staged or unstaged diff, Codex can pass that diff in the prompt.
-- **Implement**. Ask Codex to delegate an implementation with `mode: "accept-edits"`, an explicit Git root, and testable criteria. Antigravity starts from committed `HEAD`. The bridge returns a patch for Codex to inspect and test independently. Applying that patch is a separate Codex action.
-- **Follow up**. Wait with `antigravity_wait`, passing back `nextCursor` as `after` and `deliveryMode` as `cursorMode`. Follow `reference.tool` in the completion message to read the result. For edits, use `antigravity_preview` and `antigravity_read_patch` to inspect the patch. Use `antigravity_continue` for the same completed task or `antigravity_cancel` to stop a running task.
+运行 `npm ci` 和 `npm run build:plugin` 构建插件。`npm test` 运行离线测试。登录 `agy` 后运行 `node tests/codex-live-smoke.mjs`，可以用合成文件验证审阅、续接、隔离编辑、独立测试和取消。在 Windows 上运行 `npm run build:windows`，会在 `dist/windows-release` 生成 ZIP、安装程序和校验文件。
 
-`antigravity_start` takes an absolute Git root as `cwd`, a `prompt`, and optional `mode`, `includePaths`, `model`, `timeout_seconds`, and `acceptanceCriteria`. `antigravity_health` reports CLI availability and `antigravity_tasks` lists retained task records. State is stored locally under `~/.agy-mcp-for-codex` by default.
+## 上游项目
 
-The normal Codex profile exposes the task lifecycle and patch inspection. Antigravity runs with `agy --sandbox` and scoped file tools in a project copy. Codex runs commands and tests. Selected context and instructions can be sent to Google, so delegate only the files and data the task needs. Large results are available in bounded chunks. After an interrupted process, check task status before deciding whether to rerun. Git symlinks and submodules are outside the committed-file snapshot.
+- [Black Gravity](https://github.com/Zythenth/black-gravity) 的 `116629338b947435bba0effec1d0f1ece8d59c30` 提供了桥接内核、工作区隔离、任务持久化和补丁审阅。
+- [AGY_MCP_CODEX](https://github.com/BerryUIKI/AGY_MCP_CODEX) 的 `b551f3d3aad17b2ae53f214af0fcdf708e50dc66` 为精简的任务工具、CLI 发现和 Codex 主导的协作流程提供了参考。
 
-### 中文示例
-
-> 用反重力只读审阅 `src/parser.ts` 的未提交改动，找出可复现的问题。等它完成后由你逐条核实。
-
-> 让反重力从 Git HEAD 的独立副本修复解析器的空输入边界，回传补丁。由你核对改动、独立跑测试，然后给我看结果。
-
-## Upstream projects
-
-- [Black Gravity](https://github.com/Zythenth/black-gravity) at `116629338b947435bba0effec1d0f1ece8d59c30` provides the execution engine, workspace isolation, task persistence, and patch review.
-- [AGY_MCP_CODEX](https://github.com/BerryUIKI/AGY_MCP_CODEX) at `b551f3d3aad17b2ae53f214af0fcdf708e50dc66` informed the small task surface, `cwd` / `mode` / `timeout_seconds` inputs, CLI discovery, and Codex coordinator workflow. The fork adds a dedicated scoped profile and committed-HEAD snapshots.
-
-The bridge is an independent MIT-licensed project. See [LICENSE](LICENSE) and [dependency notices](THIRD_PARTY_NOTICES.md) for attribution and retained terms. The original Black Gravity engine documentation is available in [documentation](documentation/).
-
-Run `npm test` for the offline checks. After building and signing in to `agy`, run `node tests/codex-live-smoke.mjs` to check result references, review, follow-up, isolated editing, independent test execution, and cancellation on synthetic project files.
+本项目采用 [MIT 许可证](LICENSE)。更多信息见 [第三方许可](THIRD_PARTY_NOTICES.md) 和 [上游引擎文档](https://github.com/xiaosunsun1104/AGY-MCP-FOR-CODEX/tree/main/documentation)。
