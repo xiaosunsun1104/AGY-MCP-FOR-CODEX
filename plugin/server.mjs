@@ -32059,9 +32059,6 @@ function validAgyProjectName(value) {
 function selectableAgyProjectName(value) {
   return validAgyProjectName(value) && !value.startsWith("-") && value.toLowerCase() !== "default-cli-project";
 }
-function isRegistryDisplayName(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 256 && value === value.trim() && !new RegExp("\\p{Cc}", "u").test(value);
-}
 var agyProjectBindingSchema = external_exports.object({
   id: external_exports.string().refine(validAgyProjectName),
   name: external_exports.string().refine(selectableAgyProjectName),
@@ -32091,6 +32088,13 @@ var isMissing = (error62) => error62.code === "ENOENT";
 var unverified = (message) => new BridgeError("AGY_PROJECT_UNVERIFIED", message);
 var replaced = () => new BridgeError("AGY_PROJECT_REPLACED", "The pinned Antigravity project identity or folder has changed.");
 var unsupportedSettings = () => new BridgeError("AGY_PROJECT_SETTINGS_UNSUPPORTED", "The Antigravity project must contain exactly one local folder and no custom settings, permissions, grants, or extra fields.");
+var MetadataReadError = class extends Error {
+  rule;
+  constructor(rule) {
+    super(rule);
+    this.rule = rule;
+  }
+};
 function assertUniqueJsonKeys(text) {
   const stack = [];
   for (const token of text.matchAll(/("[^"\\]*(?:\\[\s\S][^"\\]*)*")\s*(:)?|[{}\[\]]/g)) {
@@ -32106,21 +32110,23 @@ function assertUniqueJsonKeys(text) {
         continue;
       const key = JSON.parse(token[1]);
       if (keys2.has(key))
-        throw new Error("Duplicate JSON object key");
+        throw new MetadataReadError("duplicate-json-key");
       keys2.add(key);
     }
   }
 }
 function readBoundedJson(file3, limit) {
   const before = lstatSync4(file3);
-  if (!before.isFile() || before.nlink !== 1 || before.size < 2 || before.size > limit)
-    throw new Error("Unsafe metadata file");
+  if (!before.isFile() || before.nlink !== 1 || before.size < 2)
+    throw new MetadataReadError("unsafe-file");
+  if (before.size > limit)
+    throw new MetadataReadError("file-size-limit");
   const flags = process.platform === "win32" ? constants2.O_RDONLY : constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK;
   const fd = openSync2(file3, flags);
   try {
     const opened = fstatSync2(fd);
     if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size)
-      throw new Error("Metadata file changed");
+      throw new MetadataReadError("file-changed");
     const bytes = Buffer.alloc(opened.size + 1);
     let size = 0;
     while (size < bytes.length) {
@@ -32131,54 +32137,88 @@ function readBoundedJson(file3, limit) {
     }
     const after = lstatSync4(file3);
     if (size !== opened.size || !after.isFile() || after.nlink !== 1 || after.ino !== opened.ino || after.dev !== opened.dev || after.size !== opened.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs)
-      throw new Error("Metadata file changed");
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
-    assertUniqueJsonKeys(text);
-    return JSON.parse(text);
+      throw new MetadataReadError("file-changed");
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
+      assertUniqueJsonKeys(text);
+      return JSON.parse(text);
+    } catch (error62) {
+      if (error62 instanceof MetadataReadError)
+        throw error62;
+      throw new MetadataReadError("invalid-json");
+    }
   } finally {
     closeSync2(fd);
   }
 }
-function inspectAgyProjectsRegistry(directory, forCreation = false) {
-  try {
-    const parent = path6.dirname(directory);
-    assertNoLinkAncestrySync(directory, path6.dirname(parent));
-    let entries2;
-    try {
-      if (!lstatSync4(directory).isDirectory())
-        throw new Error("Unsafe registry directory");
-      const names = readdirSync4(directory);
-      entries2 = names.filter((name) => /\.json$/i.test(name));
-      if (forCreation && entries2.length !== names.length)
-        throw new Error("Unrecognized registry entries");
-    } catch (error62) {
-      if (isMissing(error62))
-        return [];
-      throw error62;
-    }
-    if (entries2.length > 1e3)
-      throw new Error("Registry file limit exceeded");
-    const ids = /* @__PURE__ */ new Set();
-    return entries2.map((file3) => {
-      const raw = readBoundedJson(path6.join(directory, file3), 1024 * 1024);
-      if (!isObject2(raw) || !validAgyProjectName(raw.id) || !isRegistryDisplayName(raw.name) || file3 !== `${raw.id}.json` || ids.has(raw.id.toLowerCase()))
-        throw new Error("Invalid project metadata");
-      if (forCreation) {
-        const project = raw.projectResources;
-        if (!isObject2(project) || Object.keys(project).length !== 0 && (Object.keys(project).length !== 1 || !Array.isArray(project.resources) || !project.resources.every((resource) => {
-          if (!isObject2(resource))
-            return false;
-          const uri = Object.hasOwn(resource, "gitFolder") ? gitResourceFolderUri(resource) : resource.folderUri;
-          return typeof uri === "string" && referencesResolvableFolder(uri);
-        })))
-          throw new Error("Unrecognized project resources");
-      }
-      ids.add(raw.id.toLowerCase());
-      return { id: raw.id, name: raw.name, raw };
-    });
-  } catch {
-    throw unverified("Antigravity project registry contains unsafe, unreadable, invalid, or excessive metadata.");
+function safeRegistryBasename(file3) {
+  return file3.length > 0 && file3.length <= 256 && !/[^A-Za-z0-9._ -]/.test(file3);
+}
+function registryDiagnostic(rule, file3) {
+  const basename2 = file3 && safeRegistryBasename(file3) ? ` (${file3})` : "";
+  return `Antigravity project registry refused: ${rule}${basename2}.`;
+}
+var RegistryRefusal = class extends BridgeError {
+  constructor(rule, file3, context) {
+    const diagnostic = registryDiagnostic(rule, file3);
+    super(context?.code ?? "AGY_PROJECT_UNVERIFIED", context ? `${context.message} ${diagnostic}` : diagnostic);
   }
+};
+function inspectAgyProjectsRegistry(directory, forCreation = false) {
+  const parent = path6.dirname(directory);
+  try {
+    assertNoLinkAncestrySync(directory, path6.dirname(parent));
+  } catch (error62) {
+    throw new RegistryRefusal(error62 instanceof BridgeError && error62.code === "UNSAFE_PROJECT_PATH" ? "unsafe-registry-ancestry" : "unreadable-registry");
+  }
+  let names;
+  try {
+    if (!lstatSync4(directory).isDirectory())
+      throw new RegistryRefusal("unsafe-registry-directory");
+    names = readdirSync4(directory);
+  } catch (error62) {
+    if (isMissing(error62))
+      return [];
+    if (error62 instanceof RegistryRefusal)
+      throw error62;
+    throw new RegistryRefusal("unreadable-registry");
+  }
+  const entries2 = names.filter((name) => /\.json$/i.test(name));
+  if (forCreation && entries2.length !== names.length) {
+    throw new RegistryRefusal("unexpected-registry-entry", names.find((name) => !/\.json$/i.test(name) && safeRegistryBasename(name)));
+  }
+  const maxFiles = 1e3;
+  if (entries2.length > maxFiles) {
+    throw new RegistryRefusal("registry-file-limit", entries2.find((file3, index) => index >= maxFiles && safeRegistryBasename(file3)));
+  }
+  const ids = /* @__PURE__ */ new Set();
+  return entries2.map((file3) => {
+    let raw;
+    try {
+      raw = readBoundedJson(path6.join(directory, file3), 1024 * 1024);
+    } catch (error62) {
+      throw new RegistryRefusal(error62 instanceof MetadataReadError ? error62.rule : "unreadable-file", file3);
+    }
+    if (!isObject2(raw) || !validAgyProjectName(raw.id))
+      throw new RegistryRefusal("invalid-project-id", file3);
+    if (file3 !== `${raw.id}.json`)
+      throw new RegistryRefusal("filename-id-mismatch", file3);
+    const idKey = raw.id.toLowerCase();
+    if (ids.has(idKey))
+      throw new RegistryRefusal("duplicate-project-id", file3);
+    if (forCreation) {
+      const project = raw.projectResources;
+      if (!isObject2(project) || Object.keys(project).length !== 0 && (Object.keys(project).length !== 1 || !Array.isArray(project.resources) || !project.resources.every((resource) => {
+        if (!isObject2(resource))
+          return false;
+        const uri = Object.hasOwn(resource, "gitFolder") ? gitResourceFolderUri(resource) : resource.folderUri;
+        return typeof uri === "string" && referencesResolvableFolder(uri);
+      })))
+        throw new RegistryRefusal("unrecognized-project-resources", file3);
+    }
+    ids.add(idKey);
+    return { id: raw.id, name: validAgyProjectName(raw.name) ? raw.name : void 0, raw, file: file3 };
+  });
 }
 function assertNoCopyProjectConfig(copyDirectory, allowMissing = false) {
   try {
@@ -32223,12 +32263,17 @@ function assertNoCopyProjectConfig(copyDirectory, allowMissing = false) {
 function localFolderPath(value) {
   if (typeof value !== "string" || value.length > 32768 || /[?#\\\s\p{Cc}]/u.test(value))
     return void 0;
-  const localUri = /^file:\/\/\/(?!\/)/i.test(value) || process.platform === "win32" && /^file:\/\/[A-Za-z]:\//i.test(value);
-  if (!localUri)
+  const windows = process.platform === "win32";
+  if (!/^file:\/\/\/(?!\/)/i.test(value) && !(windows && /^file:\/\/[A-Za-z]:\//i.test(value)))
     return void 0;
   try {
-    const folder = fileURLToPath(value);
-    if (path6.isAbsolute(folder) && !folder.includes("\0"))
+    const uri = new URL(value);
+    if (uri.hostname !== "")
+      return void 0;
+    const folder = fileURLToPath(uri);
+    if (!path6.isAbsolute(folder) || folder.includes("\0"))
+      return void 0;
+    if (windows ? /^[A-Za-z]:[\\/]/.test(folder) : !folder.startsWith("//"))
       return folder;
   } catch {
   }
@@ -32288,37 +32333,43 @@ function referencesCopy(record2, expected) {
   });
 }
 function validateManagedProjectRecord(record2, expected, sourceDirectory, pinned) {
-  if (!selectableAgyProjectName(record2.name))
-    throw unverified("The selected Antigravity project name cannot be used by the CLI.");
+  if (!selectableAgyProjectName(record2.name)) {
+    throw new RegistryRefusal("unselectable-project-name", record2.file, pinned ? replaced() : unverified("The Antigravity project name is not selectable."));
+  }
   for (const [key, value] of Object.entries(record2.raw)) {
     if (key === "id" || key === "name" || key === "projectResources")
       continue;
-    if (!["settings", "permissions", "grants", "permissionGrants"].includes(key) || !(Array.isArray(value) ? value.length === 0 : isObject2(value) && Object.keys(value).length === 0)) {
-      throw unsupportedSettings();
+    if (!["settings", "permissions", "grants", "permissionGrants"].includes(key)) {
+      throw new RegistryRefusal("unexpected-project-field", record2.file, unsupportedSettings());
+    }
+    if (!(Array.isArray(value) ? value.length === 0 : isObject2(value) && Object.keys(value).length === 0)) {
+      throw new RegistryRefusal("unsupported-project-settings", record2.file, unsupportedSettings());
     }
   }
   const project = record2.raw.projectResources;
   if (!isObject2(project) || Object.keys(project).length !== 1 || !Array.isArray(project.resources) || project.resources.length !== 1) {
-    throw unsupportedSettings();
+    throw new RegistryRefusal("expected-single-project-resource", record2.file, unsupportedSettings());
   }
   const resource = project.resources[0];
-  if (!isObject2(resource) || Object.keys(resource).length !== 1 || !Object.hasOwn(resource, "folderUri"))
-    throw unsupportedSettings();
-  if (pinned && resource.folderUri !== pinned.folderUri)
-    throw replaced();
+  if (!isObject2(resource) || Object.keys(resource).length !== 1 || !Object.hasOwn(resource, "folderUri")) {
+    throw new RegistryRefusal("expected-direct-folder-resource", record2.file, unsupportedSettings());
+  }
+  if (pinned && resource.folderUri !== pinned.folderUri) {
+    throw new RegistryRefusal("pinned-project-folder-uri-changed", record2.file, replaced());
+  }
   const folder = localFolderPath(resource.folderUri);
   if (!folder)
-    throw unsupportedSettings();
+    throw new RegistryRefusal("invalid-project-folder-uri", record2.file, unsupportedSettings());
   let canonical;
   try {
     canonical = canonicalFolder(folder);
   } catch {
-    throw pinned ? replaced() : unverified("The Antigravity project folder cannot be resolved.");
+    throw new RegistryRefusal("unresolvable-project-folder", record2.file, pinned ? replaced() : unverified("The Antigravity project folder cannot be resolved."));
   }
   const relative2 = path6.relative(copyIdentity(sourceDirectory), canonical);
   const insideSource = !relative2 || relative2 !== ".." && !relative2.startsWith(`..${path6.sep}`) && !path6.isAbsolute(relative2);
   if (canonical !== expected || insideSource) {
-    throw pinned ? replaced() : unverified("The Antigravity project must point exclusively to the fixed copy, not the source repository.");
+    throw new RegistryRefusal(insideSource ? "project-folder-in-source" : "project-folder-mismatch", record2.file, pinned ? replaced() : unverified("The Antigravity project must point exclusively to the fixed copy, not the source repository."));
   }
   return {
     id: record2.id,
@@ -32406,40 +32457,59 @@ function verifyProject(check2, records) {
   const targetName = binding?.name ?? configuredName;
   records ??= binding?.automatic && configuredName === void 0 ? creationRegistry(check2) : inspectAgyProjectsRegistry(check2.registryDirectory);
   const targetKey = targetName.toLowerCase();
-  const names = records.filter((record3) => record3.name.toLowerCase() === targetKey);
-  const ambiguous = () => new BridgeError("AGY_PROJECT_AMBIGUOUS", "Antigravity project selection is ambiguous by name, ID, or fixed copy.");
+  const names = records.filter((record3) => record3.name?.toLowerCase() === targetKey);
+  const ambiguous = (rule, offender) => new RegistryRefusal(rule, offender.file, new BridgeError("AGY_PROJECT_AMBIGUOUS", "Antigravity project selection is ambiguous by name, ID, or fixed copy."));
+  const record2 = binding ? records.find((candidate) => candidate.id === binding.id) : names.find((candidate) => candidate.name === targetName) ?? names[0];
   if (names.length > 1)
-    throw ambiguous();
-  const record2 = binding ? records.find((candidate) => candidate.id === binding.id) : names[0];
-  if (records.some((candidate) => candidate !== record2 && candidate.id.toLowerCase() === targetKey))
-    throw ambiguous();
+    throw ambiguous("project-name-conflict", names.find((candidate) => candidate !== record2));
+  const idConflict = records.find((candidate) => candidate !== record2 && candidate.id.toLowerCase() === targetKey);
+  if (idConflict)
+    throw ambiguous("project-id-conflict", idConflict);
   if (!record2) {
-    if (names.length || records.some((candidate) => binding && candidate.id.toLowerCase() === binding.id.toLowerCase() || referencesCopy(candidate, expected)))
-      throw binding ? replaced() : ambiguous();
+    const changedId = names[0] ?? (binding && records.find((candidate) => candidate.id.toLowerCase() === binding.id.toLowerCase()));
+    if (changedId)
+      throw new RegistryRefusal("pinned-project-id-changed", changedId.file, replaced());
+    const folderConflict2 = records.find((candidate) => referencesCopy(candidate, expected));
+    if (folderConflict2)
+      throw binding ? new RegistryRefusal("fixed-copy-conflict", folderConflict2.file, replaced()) : ambiguous("fixed-copy-conflict", folderConflict2);
     throw new BridgeError("AGY_PROJECT_MISSING", `${binding ? "The pinned Antigravity project is missing. A replacement cannot continue this binding. " : ""}${registrationGuide(check2, targetName)}`);
   }
   if (record2.name !== targetName)
-    throw binding ? replaced() : ambiguous();
+    throw binding ? new RegistryRefusal("pinned-project-name-changed", record2.file, replaced()) : ambiguous("project-name-mismatch", record2);
   const resource = record2.raw.projectResources;
   const entry2 = isObject2(resource) && Array.isArray(resource.resources) ? resource.resources[0] : void 0;
   const folder = isObject2(entry2) ? entry2.folderUri : void 0;
   const legacy = copyIdentity(legacyWorkspaceCopyPath(workspace.copyDirectory));
   const resolved = localFolderPath(folder);
   if (resolved && copyIdentity(resolved) === legacy) {
-    throw new BridgeError(binding ? "AGY_PROJECT_REPLACED" : "AGY_PROJECT_UNVERIFIED", `The Antigravity project still points at the old fixed copy. Use interactive agy /projects to move the existing project to "${workspace.copyDirectory}" without changing its identity.`);
+    throw new RegistryRefusal("legacy-project-folder", record2.file, new BridgeError(binding ? "AGY_PROJECT_REPLACED" : "AGY_PROJECT_UNVERIFIED", `The Antigravity project still points at the old fixed copy. Use interactive agy /projects to move the existing project to "${workspace.copyDirectory}" without changing its identity.`));
   }
   const upgrading = binding && typeof folder === "string" && legacyPinMatches(binding, { ...binding, folderUri: folder }, workspace);
   const verified = validateManagedProjectRecord(record2, expected, sourceDirectory, upgrading ? void 0 : binding);
-  if (records.some((candidate) => candidate !== record2 && referencesCopy(candidate, expected)))
-    throw ambiguous();
+  const folderConflict = records.find((candidate) => candidate !== record2 && referencesCopy(candidate, expected));
+  if (folderConflict)
+    throw ambiguous("fixed-copy-conflict", folderConflict);
   return verified;
 }
 function creationRegistry(check2) {
   try {
     return inspectAgyProjectsRegistry(check2.registryDirectory, true);
-  } catch {
-    throw creationRequired(check2, "The Antigravity project registry format or contents could not be verified.");
+  } catch (error62) {
+    if (error62 instanceof RegistryRefusal)
+      throw creationRequired(check2, error62.message);
+    throw error62;
   }
+}
+function creationConflictRule(record2, nameKey, expected, legacy) {
+  if (record2.name?.toLowerCase() === nameKey)
+    return "project-name-conflict";
+  if (record2.id.toLowerCase() === nameKey)
+    return "project-id-conflict";
+  if (referencesCopy(record2, expected))
+    return "fixed-copy-conflict";
+  if (referencesCopy(record2, legacy))
+    return "legacy-copy-conflict";
+  return void 0;
 }
 function planAgyProjectLaunch(options) {
   const persisted = options.store.read();
@@ -32484,33 +32554,59 @@ function planAgyProjectLaunch(options) {
   const nameKey = name.toLowerCase();
   const expected = copyIdentity(options.workspace.copyDirectory);
   const legacy = copyIdentity(legacyWorkspaceCopyPath(options.workspace.copyDirectory));
-  if (records.some((record2) => record2.name.toLowerCase() === nameKey || record2.id.toLowerCase() === nameKey || referencesCopy(record2, expected) || referencesCopy(record2, legacy))) {
-    throw creationRequired(options, "An existing Antigravity project conflicts with the fixed copy or its project name.");
+  for (const record2 of records) {
+    const rule = creationConflictRule(record2, nameKey, expected, legacy);
+    if (rule)
+      throw creationRequired(options, `An existing Antigravity project conflicts with the fixed copy or its project name. ${registryDiagnostic(rule, record2.file)}`);
   }
-  if (persisted && records.some((record2) => record2.id.toLowerCase() === persisted.id.toLowerCase()))
-    throw replaced();
+  if (persisted) {
+    const oldRecord = records.find((record2) => record2.id.toLowerCase() === persisted.id.toLowerCase());
+    if (oldRecord)
+      throw new RegistryRefusal("pinned-project-id-still-present", oldRecord.file, replaced());
+  }
   return { mode: "create", name, priorIds: new Set(records.map((record2) => record2.id.toLowerCase())), previous: persisted };
 }
 function verifyAgyProjectCreation(check2, plan, allowPending) {
   const records = creationRegistry(check2);
   const expected = copyIdentity(check2.workspace.copyDirectory);
   const legacy = copyIdentity(legacyWorkspaceCopyPath(check2.workspace.copyDirectory));
-  const candidates = records.filter((record2) => record2.name.toLowerCase() === plan.name.toLowerCase() || record2.id.toLowerCase() === plan.name.toLowerCase() || referencesCopy(record2, expected) || referencesCopy(record2, legacy));
-  if (!candidates.length && allowPending && !records.some((record2) => !plan.priorIds.has(record2.id.toLowerCase())))
-    return void 0;
-  if (candidates.length !== 1 || candidates[0].name !== plan.name || plan.priorIds.has(candidates[0].id.toLowerCase()) || candidates[0].id.toLowerCase() === plan.previous?.id.toLowerCase()) {
-    throw creationRequired(check2, "agy did not register one new, uniquely named project for the fixed copy.");
+  const nameKey = plan.name.toLowerCase();
+  const candidates = records.flatMap((record3) => {
+    const rule = creationConflictRule(record3, nameKey, expected, legacy);
+    return rule ? [{ record: record3, rule }] : [];
+  });
+  const invalidRegistration = (rule, file3) => creationRequired(check2, `agy did not register one new, uniquely named project for the fixed copy. ${registryDiagnostic(rule, file3)}`);
+  const [first, second] = candidates;
+  if (!first) {
+    const unexpected = records.find((record3) => !plan.priorIds.has(record3.id.toLowerCase()));
+    if (unexpected)
+      throw invalidRegistration("unexpected-new-project-record", unexpected.file);
+    if (allowPending)
+      return void 0;
+    throw invalidRegistration("missing-new-project-record");
   }
+  const reusedId = (record3) => plan.priorIds.has(record3.id.toLowerCase()) || record3.id.toLowerCase() === plan.previous?.id.toLowerCase();
+  if (second) {
+    const offender = candidates.find(({ record: record3 }) => record3.name !== plan.name || reusedId(record3)) ?? second;
+    throw invalidRegistration(offender.rule, offender.record.file);
+  }
+  const { record: record2 } = first;
+  if (record2.name !== plan.name)
+    throw invalidRegistration("new-project-name-mismatch", record2.file);
+  if (reusedId(record2))
+    throw invalidRegistration("new-project-reused-id", record2.file);
   try {
     checkCopy(check2);
-    const binding = validateManagedProjectRecord(candidates[0], expected, check2.sourceDirectory);
-    if (copyIdentity(localFolderPath(binding.folderUri)) !== expected)
-      throw unverified("New project folder is not canonical.");
+    const binding = validateManagedProjectRecord(record2, expected, check2.sourceDirectory);
+    if (copyIdentity(localFolderPath(binding.folderUri)) !== expected) {
+      throw new RegistryRefusal("noncanonical-project-folder", record2.file);
+    }
     return { ...binding, automatic: true };
   } catch (error62) {
     if (error62 instanceof BridgeError && error62.code === "AGENT_CONFIG_IN_COPY")
       throw error62;
-    throw creationRequired(check2, "The project registered by agy does not have the required canonical folder and clean settings.");
+    const reason = "The project registered by agy does not have the required canonical folder and clean settings.";
+    throw creationRequired(check2, error62 instanceof RegistryRefusal ? `${reason} ${error62.message}` : reason);
   }
 }
 function verifyAgyProjectPostLaunch(options) {
@@ -32518,8 +32614,10 @@ function verifyAgyProjectPostLaunch(options) {
   if (!current || !sameProject(current, options.binding))
     throw replaced();
   checkCopy(options);
-  if (!sameProject(verifyProject({ ...options, binding: current }), options.binding))
-    throw replaced();
+  const verified = verifyProject({ ...options, binding: current });
+  if (!sameProject(verified, options.binding)) {
+    throw new RegistryRefusal("pinned-project-folder-uri-changed", `${verified.id}.json`, replaced());
+  }
 }
 
 // dist/src/agent-policy.js
@@ -50494,13 +50592,15 @@ async function executeLinuxTest(command2, copyDirectory, options) {
 }
 
 // dist/src/opencode-write-sandbox.js
-import { accessSync as accessSync2, chmodSync as chmodSync2, constants as constants7, lstatSync as lstatSync7, mkdirSync as mkdirSync6, readFileSync as readFileSync6, readdirSync as readdirSync5, realpathSync as realpathSync8, rmSync as rmSync6, writeFileSync as writeFileSync7 } from "node:fs";
+import { accessSync as accessSync2, chmodSync as chmodSync2, closeSync as closeSync4, constants as constants7, fstatSync as fstatSync4, lstatSync as lstatSync7, mkdirSync as mkdirSync6, openSync as openSync4, readFileSync as readFileSync6, readdirSync as readdirSync5, realpathSync as realpathSync8, rmSync as rmSync6, rmdirSync as rmdirSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync7 } from "node:fs";
 import path26 from "node:path";
 var OPENCODE_WRITE_UNCONTAINED = "OPENCODE_WRITE_UNCONTAINED";
+var OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED = "OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED";
 var OPEN_CODE_RUNTIME = "/run/black-gravity-opencode";
 var OPEN_CODE_NATIVE_DATA = `${OPEN_CODE_RUNTIME}/data/opencode`;
 var OPEN_CODE_DATABASE = `${OPEN_CODE_NATIVE_DATA}/opencode.db`;
 var OPEN_CODE_ORIGINAL_DATA = `${OPEN_CODE_RUNTIME}/original`;
+var OPEN_CODE_SQLITE_MASK = `${OPEN_CODE_RUNTIME}/sqlite-mask`;
 var runtime = OPEN_CODE_RUNTIME;
 var databaseFiles = ["opencode.db", "opencode.db-wal", "opencode.db-shm", "opencode.db-journal"];
 var writeSafety = "OpenCode 2.4.3 can remove worktrees with its file-edit permission, so write tasks require filesystem containment. agy remains available for write tasks.";
@@ -50563,6 +50663,46 @@ function privateDirectory(directory) {
     throw openCodeWriteRuntimeError();
   return stat4;
 }
+function sameIdentity(left, right) {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+function ownedFile(stat4, device) {
+  return stat4.dev === device && stat4.uid === process.getuid() && stat4.nlink === 1 && (stat4.mode & 18) === 0;
+}
+function whiteout(stat4) {
+  return stat4.isCharacterDevice() && stat4.rdev === 0 && stat4.uid === process.getuid() && (stat4.mode & 18) === 0;
+}
+function undoWritePreparation(steps, failure3) {
+  let incomplete = false;
+  for (const remove of steps.reverse()) {
+    try {
+      remove();
+    } catch {
+      incomplete = true;
+    }
+  }
+  if (incomplete)
+    throw new BridgeError(OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED, `Could not roll back the private OpenCode SQLite preparation. ${failure3.message}`);
+}
+function removeOverlayScratch(work, device) {
+  const scratch = path26.join(work, "work");
+  const stat4 = optionalStat(scratch);
+  if (!stat4)
+    return;
+  if (!stat4.isDirectory() || stat4.uid !== process.getuid() || stat4.dev !== device)
+    throw openCodeWriteRuntimeError();
+  chmodSync2(scratch, 448);
+  for (const name of readdirSync5(scratch)) {
+    const file3 = path26.join(scratch, name);
+    const entry2 = optionalStat(file3);
+    if (!entry2)
+      continue;
+    if (!/^#[0-9a-f]+$/.test(name) || !whiteout(entry2) || entry2.dev !== device)
+      throw openCodeWriteRuntimeError();
+    unlinkSync2(file3);
+  }
+  rmdirSync3(scratch);
+}
 function overlayDirectory(stateDirectory, key) {
   if (!/^[a-z0-9-]{1,120}$/.test(key))
     throw openCodeWriteRuntimeError();
@@ -50579,8 +50719,10 @@ function removeOpenCodeWriteOverlay(stateDirectory, key) {
       return;
     privateDirectory(directory);
     assertUnaliasedOpenCodePaths([directory]);
-    const work = path26.join(directory, "work");
-    if (optionalStat(work)) {
+    for (const name of ["work", "sqlite-mask-work"]) {
+      const work = path26.join(directory, name);
+      if (!optionalStat(work))
+        continue;
       const workStat = privateDirectory(work);
       const scratch = path26.join(work, "work");
       const stat4 = optionalStat(scratch);
@@ -50592,7 +50734,7 @@ function removeOpenCodeWriteOverlay(stateDirectory, key) {
     }
     rmSync6(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   } catch {
-    throw new BridgeError("OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED", "Could not remove the private OpenCode data layer.");
+    throw new BridgeError(OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED, "Could not remove the private OpenCode data layer.");
   }
 }
 function openCodeSandboxBase() {
@@ -50612,6 +50754,16 @@ function openCodeSandboxBase() {
   ];
 }
 function openCodeWriteSandbox(copy, executable, config2, env, runtimeState) {
+  const undo = [];
+  try {
+    return configureWriteSandbox(copy, executable, config2, env, runtimeState, undo);
+  } catch (error62) {
+    const failure3 = error62 instanceof BridgeError ? error62 : openCodeWriteRuntimeError();
+    undoWritePreparation(undo, failure3);
+    throw failure3;
+  }
+}
+function configureWriteSandbox(copy, executable, config2, env, runtimeState, undo) {
   const nativeDirectory = openCodeNativeDataDirectory(env);
   if (!runtimeState.protectedRoots.every((root) => path26.isAbsolute(root)))
     throw openCodeWriteRuntimeError();
@@ -50644,7 +50796,13 @@ function openCodeWriteSandbox(copy, executable, config2, env, runtimeState) {
   if ((origin.mode & 18n) !== 0n)
     throw nativeModeError();
   for (const { name, file: file3, stat: stat4 } of nativeFiles) {
-    accessSync2(file3, constants7.R_OK);
+    try {
+      accessSync2(file3, constants7.R_OK);
+    } catch (error62) {
+      if (error62.code === "ENOENT")
+        continue;
+      throw error62;
+    }
     if ((stat4.mode & 18) !== 0)
       throw nativeModeError(name);
   }
@@ -50654,17 +50812,54 @@ function openCodeWriteSandbox(copy, executable, config2, env, runtimeState) {
   const parent = path26.dirname(directory);
   mkdirSync6(parent, { mode: 448, recursive: true });
   const storage = privateDirectory(parent);
+  let layerStat;
+  const guard = (entry2, expected) => {
+    if (!sameIdentity(privateDirectory(parent), storage) || entry2 !== directory && (!layerStat || !sameIdentity(privateDirectory(directory), layerStat)) || !expected || !sameIdentity(privateDirectory(entry2), expected))
+      throw openCodeWriteRuntimeError();
+    assertUnaliasedOpenCodePaths([entry2]);
+  };
+  const makeDirectory = (entry2) => {
+    mkdirSync6(entry2, { mode: 448 });
+    let stat4;
+    undo.push(() => {
+      guard(entry2, stat4);
+      rmdirSync3(entry2);
+    });
+    stat4 = privateDirectory(entry2);
+    return stat4;
+  };
+  const writeNewFile = (file3, content, container) => {
+    const fd = openSync4(file3, "wx", 384);
+    let created2;
+    undo.push(() => {
+      guard(path26.dirname(file3), container);
+      const stat4 = optionalStat(file3);
+      if (!stat4)
+        return;
+      if (!created2 || !sameIdentity(stat4, created2) || !stat4.isFile() || !ownedFile(stat4, container.dev))
+        throw openCodeWriteRuntimeError();
+      unlinkSync2(file3);
+    });
+    try {
+      created2 = fstatSync4(fd);
+      if (content)
+        writeFileSync7(fd, content, { flush: true });
+    } finally {
+      closeSync4(fd);
+    }
+  };
   const created = !optionalStat(directory);
-  if (created)
-    mkdirSync6(directory, { mode: 448 });
-  privateDirectory(directory);
+  const claimedLayer = created ? makeDirectory(directory) : privateDirectory(directory);
+  layerStat = claimedLayer;
   const upper = path26.join(directory, "upper");
   const work = path26.join(directory, "work");
   if (created) {
-    mkdirSync6(upper, { mode: 448 });
-    mkdirSync6(work, { mode: 448 });
+    makeDirectory(upper);
+    makeDirectory(work);
   }
-  if (privateDirectory(upper).dev !== storage.dev || privateDirectory(work).dev !== storage.dev) {
+  const upperStat = privateDirectory(upper);
+  const workStat = privateDirectory(work);
+  if (upperStat.dev !== storage.dev || workStat.dev !== storage.dev) {
     throw openCodeWriteRuntimeError();
   }
   const ready = path26.join(directory, "lower-identity");
@@ -50680,15 +50875,81 @@ function openCodeWriteSandbox(copy, executable, config2, env, runtimeState) {
       const file3 = path26.join(upper, name);
       const stat4 = optionalStat(file3);
       if (!stat4)
-        writeFileSync7(file3, "", { flag: "wx", mode: 384 });
-      else if (stat4.uid !== process.getuid() || stat4.nlink !== 1 || (stat4.mode & 18) !== 0 || !stat4.isFile() && !(stat4.isCharacterDevice() && stat4.rdev === 0))
+        continue;
+      if (!whiteout(stat4) && (!stat4.isFile() || !ownedFile(stat4, upperStat.dev)))
         throw openCodeWriteRuntimeError();
     }
   } else if (readdirSync5(upper).length !== 0) {
     throw openCodeWriteRuntimeError();
   }
+  if (fresh) {
+    if (!optionalStat(path26.join(work, "work"))) {
+      undo.push(() => {
+        guard(work, workStat);
+        removeOverlayScratch(work, workStat.dev);
+      });
+    }
+    for (const name of databaseFiles) {
+      undo.push(() => {
+        guard(upper, upperStat);
+        const file3 = path26.join(upper, name);
+        const stat4 = optionalStat(file3);
+        if (!stat4)
+          return;
+        if (!stat4.isFile() || !ownedFile(stat4, upperStat.dev))
+          throw openCodeWriteRuntimeError();
+        unlinkSync2(file3);
+      });
+    }
+  }
+  const mask = path26.join(directory, "sqlite-mask");
+  const maskSeed = path26.join(directory, "sqlite-mask-seed");
+  const maskWork = path26.join(directory, "sqlite-mask-work");
+  const verifyMask = () => {
+    if (privateDirectory(mask).dev !== storage.dev || readdirSync5(mask).length !== databaseFiles.length || !databaseFiles.every((name) => {
+      const stat4 = lstatSync7(path26.join(mask, name));
+      return whiteout(stat4);
+    }))
+      throw openCodeWriteRuntimeError();
+  };
+  const maskArgs = [];
+  const needsMask = !optionalStat(mask);
+  if (needsMask) {
+    const seedStat = makeDirectory(maskSeed);
+    const maskWorkStat = makeDirectory(maskWork);
+    const maskStat = makeDirectory(mask);
+    undo.push(() => {
+      guard(maskWork, maskWorkStat);
+      removeOverlayScratch(maskWork, maskWorkStat.dev);
+    });
+    for (const name of databaseFiles) {
+      writeNewFile(path26.join(maskSeed, name), "", seedStat);
+      undo.push(() => {
+        guard(mask, maskStat);
+        const file3 = path26.join(mask, name);
+        const stat4 = optionalStat(file3);
+        if (!stat4)
+          return;
+        if (!whiteout(stat4) || stat4.dev !== maskStat.dev)
+          throw openCodeWriteRuntimeError();
+        unlinkSync2(file3);
+      });
+    }
+    maskArgs.push("--overlay-src", maskSeed, "--overlay", mask, maskWork, OPEN_CODE_SQLITE_MASK);
+  } else {
+    verifyMask();
+  }
   const base = openCodeSandboxBase();
-  const overlay = ["--overlay-src", lower, "--overlay", upper, work, OPEN_CODE_NATIVE_DATA];
+  const overlay = ["--overlay-src", lower, "--overlay-src", mask, "--overlay", upper, work, OPEN_CODE_NATIVE_DATA];
+  const sourceArgs = [
+    "--ro-bind",
+    lower,
+    OPEN_CODE_ORIGINAL_DATA,
+    "--setenv",
+    "BG_OPENCODE_SOURCE_IDENTITY",
+    `${origin.dev}:${origin.ino}`
+  ];
+  const comparisonArgs = [...base, ...overlay, "--remount-ro", OPEN_CODE_NATIVE_DATA, ...sourceArgs];
   const args = [...base, "--share-net", "--ro-bind", executable, executable, "--ro-bind", config2, config2];
   try {
     const resolver = realpathSync8("/etc/resolv.conf");
@@ -50715,9 +50976,23 @@ function openCodeWriteSandbox(copy, executable, config2, env, runtimeState) {
   return {
     args: [...args, ...overlay],
     configArgs: args,
-    dataArgs: [...base, ...overlay, "--ro-bind", lower, OPEN_CODE_ORIGINAL_DATA],
+    overlayArgs: [...base, ...overlay],
+    comparisonArgs,
+    dataArgs: fresh || needsMask ? [...base, ...maskArgs, ...sourceArgs, ...fresh ? ["--bind", upper, OPEN_CODE_NATIVE_DATA] : []] : comparisonArgs,
     fresh,
-    markReady: () => writeFileSync7(ready, identity, { flag: "wx", mode: 384, flush: true })
+    needsMask,
+    verifyPrepared: () => {
+      verifyMask();
+      const current = lstatSync7(lower, { bigint: true });
+      const preparedUpper = privateDirectory(upper);
+      if (current.dev !== origin.dev || current.ino !== origin.ino || preparedUpper.dev !== upperStat.dev || preparedUpper.ino !== upperStat.ino)
+        throw openCodeWriteRuntimeError();
+    },
+    markReady: () => {
+      guard(directory, claimedLayer);
+      writeNewFile(ready, identity, claimedLayer);
+    },
+    rollback: (failure3) => undoWritePreparation(undo, failure3)
   };
 }
 
@@ -50727,6 +51002,7 @@ import { realpathSync as realpathSync9 } from "node:fs";
 import { promisify as promisify3 } from "node:util";
 var exec = promisify3(execFile3);
 var helperPath = `${OPEN_CODE_RUNTIME}/node`;
+var helperStarted = "sqlite-helper\n";
 var comparisonUnavailable = "OpenCode credential comparison could not be verified; a change requiring a new login may have gone undetected.";
 var credentialsChanged = "OpenCode credentials differ from the original. The affected accounts or provider connections may require a new login outside this task.";
 var hiddenAccounts = "Some changes could not be matched to a safe original account label.";
@@ -50763,58 +51039,243 @@ var failedCheck = {
   message: comparisonUnavailable
 };
 var dataCommand = String.raw`
-import { closeSync, lstatSync, openSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import {
+  closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, unlinkSync, writeSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import sqlite from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 
+const { backup, DatabaseSync } = sqlite;
 const [operation, original, local] = process.argv.slice(1);
 const suffixes = ['', '-wal', '-shm', '-journal'];
-function snapshot(database) {
+const changing = new Error();
+const journal = new Error();
+const invalid = new Error();
+const uid = BigInt(process.getuid());
+const buffer = Buffer.alloc(64 * 1024);
+process.umask(0o077);
+
+function stat(file) {
+  return lstatSync(file, { bigint: true, throwIfNoEntry: false });
+}
+
+function safeFile(info) {
+  if (!info.isFile() || info.nlink !== 1n || info.uid !== uid || (info.mode & 0o022n) !== 0n) throw invalid;
+  return info;
+}
+
+function files(database) {
   return suffixes.map(suffix => {
-    let info;
-    try { info = lstatSync(database + suffix, { bigint: true }); }
-    catch (error) {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    }
-    if (!info.isFile() || info.nlink !== 1n || info.uid !== BigInt(process.getuid()) || (info.mode & 0o022n) !== 0n) {
-      throw new Error('Unsafe SQLite file');
-    }
-    return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs];
+    const info = stat(database + suffix);
+    return info && safeFile(info);
   });
 }
 
-function assertStable(before, after) {
-  if (before.some((file, i) => String(file) !== String(after[i]))) {
-    throw new Error('Original SQLite files changed during observation');
+function directory(path) {
+  const info = stat(path);
+  if (!info?.isDirectory() || info.uid !== uid || (info.mode & 0o022n) !== 0n) throw invalid;
+  return info;
+}
+
+function originalState() {
+  const info = directory(dirname(original));
+  if (info.dev + ':' + info.ino !== process.env.BG_OPENCODE_SOURCE_IDENTITY) throw invalid;
+  if (stat(original + '-journal')) throw journal;
+  const entries = files(original);
+  if (entries[3]) throw journal;
+  return { info, entries };
+}
+
+function sameFile(left, right) {
+  return left?.dev === right?.dev && left?.ino === right?.ino;
+}
+
+function sameBytes(left, right) {
+  return sameFile(left, right) && left?.size === right?.size &&
+    left?.mtimeNs === right?.mtimeNs && left?.ctimeNs === right?.ctimeNs;
+}
+
+function requireQuiet(before) {
+  const after = originalState();
+  if (after.entries.slice(1).some(Boolean) || !sameBytes(before.entries[0], after.entries[0]) ||
+      before.info.mtimeNs !== after.info.mtimeNs || before.info.ctimeNs !== after.info.ctimeNs) throw changing;
+}
+
+const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const createFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+
+function digest(fd, size, copyTo) {
+  const hash = createHash('sha256');
+  let position = 0;
+  while (position < size) {
+    const length = readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
+    if (length === 0) break;
+    hash.update(buffer.subarray(0, length));
+    if (copyTo !== undefined) {
+      let written = 0;
+      while (written < length) {
+        const count = writeSync(copyTo, buffer, written, length - written, null);
+        if (count === 0) throw invalid;
+        written += count;
+      }
+    }
+    position += length;
+  }
+  return position === size ? hash.digest('hex') : undefined;
+}
+
+function copyQuiet(before, target) {
+  let input;
+  let copied = false;
+  try {
+    try { input = openSync(original, readFlags); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw changing;
+      throw error;
+    }
+    const main = before.entries[0];
+    if (!sameBytes(main, safeFile(fstatSync(input, { bigint: true })))) throw changing;
+    const size = Number(main.size);
+    if (!Number.isSafeInteger(size)) throw invalid;
+    const expected = digest(input, size);
+    requireQuiet(before);
+    if (expected === undefined) throw invalid;
+    const output = openSync(target, createFlags, 0o600);
+    copied = true;
+    let transferred;
+    try { transferred = digest(input, size, output); }
+    finally { closeSync(output); }
+    requireQuiet(before);
+    if (transferred !== expected || digest(input, size) !== expected) throw changing;
+    requireQuiet(before);
+    const check = openSync(target, readFlags);
+    try {
+      if (safeFile(fstatSync(check, { bigint: true })).size !== main.size ||
+          digest(check, size) !== expected) throw invalid;
+    } finally { closeSync(check); }
+  } catch (error) {
+    if ((error === changing || error === journal) && copied) unlinkSync(target);
+    throw error;
+  } finally {
+    if (input !== undefined) closeSync(input);
   }
 }
 
-if (operation === 'check') {
-  if (!snapshot(local)[0]) throw new Error('Missing task SQLite store');
-} else if (operation === 'prepare') {
-  const before = snapshot(original);
-  if (!before[0] && before.slice(1).some(Boolean)) throw new Error('Incomplete original SQLite store');
-  // O_RDWR in the merged mount requests kernel copy-up. Never read, write or
-  // transfer database bytes in userspace. Reserve missing sidecar names too.
-  for (const [i, suffix] of suffixes.entries()) {
-    closeSync(openSync(local + suffix, before[i] ? 'r+' : 'wx', 0o600));
-  }
-  assertStable(before, snapshot(original));
-} else {
-  const before = snapshot(original);
-  if (!before[0] && before.slice(1).some(Boolean)) throw new Error('Incomplete original SQLite store');
-  snapshot(local);
-  const db = new DatabaseSync(':memory:');
+function sqliteReadSettings(db) {
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=250');
-  const attach = (name, file, options) => db.prepare('ATTACH DATABASE ? AS ' + name).run('file:' + file + '?' + options);
-  if (before[0]) {
-    // SQLite needs writable SHM or existing usable WAL/SHM when reading live
-    // WAL. For a checkpointed original, immutable avoids creating sidecars.
-    // In that case also reject any original file change across the read.
-    const live = before[1]?.[2] > 0n || before[3]?.[2] > 0n;
-    attach('original', original, live ? 'mode=ro' : 'mode=ro&immutable=1');
+}
+
+async function backupOriginal(target, afterChange = false) {
+  const { entries } = originalState();
+  const [main, wal, shm] = entries;
+  if (!main || Boolean(wal) !== Boolean(shm)) throw changing;
+  let source;
+  try {
+    try {
+      source = new DatabaseSync(original, { readOnly: true });
+      sqliteReadSettings(source);
+      // BEGIN alone is deferred. Reading sqlite_schema fixes the pager/WAL snapshot.
+      source.exec('BEGIN');
+      source.prepare('SELECT count(*) FROM sqlite_schema').get();
+    } catch (error) {
+      const code = error.errcode & 255;
+      if (afterChange || [5, 6, 8, 14].includes(code)) throw changing; // BUSY, LOCKED, READONLY, CANTOPEN
+      throw error;
+    }
+    const pinned = originalState().entries;
+    if (entries.some((file, i) => !sameFile(file, pinned[i])) ||
+        (wal && source.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal')) throw changing;
+    closeSync(openSync(target, createFlags, 0o600));
+    try {
+      await backup(source, target);
+    } catch (error) {
+      if (afterChange) throw changing;
+      throw error;
+    }
+    // The active read transaction protects the snapshot. Size and timestamps
+    // can change normally as a distinct process commits to its WAL.
+    if (!sameFile(main, originalState().entries[0])) throw changing;
+  } finally {
+    source?.close();
   }
-  attach('task', local, 'mode=ro');
+}
+
+function verifyDatabase(filename, selfContained) {
+  const entries = files(filename);
+  if (!entries[0] || (selfContained && entries.slice(1).some(Boolean))) throw invalid;
+  // Only a verified standalone private file may use immutable. A WAL-mode
+  // header in a checkpointed copy does not then require creating sidecars.
+  const db = !entries.slice(1).some(entry => entry && entry.size !== 0n)
+    ? new DatabaseSync(pathToFileURL(filename).href + '?immutable=1', { readOnly: true })
+    : new DatabaseSync(filename, { readOnly: true });
+  try {
+    sqliteReadSettings(db);
+    const result = db.prepare('PRAGMA integrity_check').iterate();
+    if (result.next().value?.integrity_check !== 'ok' || !result.next().done) throw invalid;
+  } finally {
+    db.close();
+  }
+}
+
+async function captureOriginal(target) {
+  const before = originalState();
+  if (before.entries.slice(1).some(Boolean)) {
+    await backupOriginal(target);
+  } else {
+    try {
+      if (!before.entries[0]) {
+        requireQuiet(before);
+        return false;
+      }
+      copyQuiet(before, target);
+    } catch (error) {
+      // Never retry or copy a raw database with SQLite sidecars. A journal
+      // detected above or on entry to backupOriginal stops preparation.
+      if (error !== changing) throw error;
+      await backupOriginal(target, true);
+    }
+  }
+  verifyDatabase(target, true);
+  return true;
+}
+
+async function prepare() {
+  const mask = '${OPEN_CODE_SQLITE_MASK}';
+  const needsMask = stat(mask);
+  if (operation === 'prepare') {
+    directory(dirname(local));
+    if (files(local).some(Boolean)) throw invalid;
+    if (!await captureOriginal(local)) {
+      closeSync(openSync(local, createFlags, 0o600));
+      const empty = new DatabaseSync(local);
+      try { empty.exec('PRAGMA user_version=0'); }
+      finally { empty.close(); }
+      verifyDatabase(local, true);
+    }
+  } else if (!needsMask) {
+    directory(dirname(local));
+    verifyDatabase(local, false);
+  }
+  if (needsMask) {
+    // Unlink seed files through OverlayFS, which can create kernel whiteouts
+    // without granting the helper device creation privileges.
+    for (const suffix of suffixes) unlinkSync(join(mask, 'opencode.db' + suffix));
+  }
+}
+
+async function compare() {
+  directory(dirname(local));
+  const taskFiles = files(local);
+  if (!taskFiles[0]) throw invalid;
+  const snapshot = join(mkdtempSync('${OPEN_CODE_RUNTIME}/comparison-'), 'opencode.db');
+  const hasOriginal = await captureOriginal(snapshot);
+  const db = new DatabaseSync(':memory:');
+  sqliteReadSettings(db);
+  const attach = (name, file, options) => db.prepare('ATTACH DATABASE ? AS ' + name).run(pathToFileURL(file).href + '?' + options);
+  if (hasOriginal) attach('original', snapshot, 'mode=ro&immutable=1');
+  attach('task', local, taskFiles.slice(1).some(entry => entry && entry.size !== 0n) ? 'mode=ro' : 'mode=ro&immutable=1');
   db.exec('PRAGMA query_only=ON; BEGIN');
   const tables = [
     ['account', ['id'], ['access_token', 'refresh_token', 'token_expiry']],
@@ -50824,7 +51285,7 @@ if (operation === 'check') {
   const affected = [];
   const counts = tables.map(([table, key, value]) => {
     const task = 'task.' + table;
-    if (!before[0]) return db.prepare('SELECT count(*) AS total FROM ' + task).get().total;
+    if (!hasOriginal) return db.prepare('SELECT count(*) AS total FROM ' + task).get().total;
     const original = 'original.' + table;
     const match = key.map(column => 'o.' + column + ' IS t.' + column).join(' AND ');
     const unchanged = value.map(column => 'o.' + column + ' IS t.' + column).join(' AND ');
@@ -50862,40 +51323,78 @@ if (operation === 'check') {
     return total;
   });
   db.close();
-  assertStable(before, snapshot(original));
-  console.log(JSON.stringify({ counts, affected }));
+  return JSON.stringify({ counts, affected });
+}
+
+try {
+  if (operation === 'compare') {
+    console.log(await compare());
+  } else {
+    await prepare();
+    console.log('ready');
+  }
+} catch (error) {
+  console.log(error === changing || error === journal ? 'changing' : 'unverified');
 }
 `;
+function openCodeWriteDataError(kind2) {
+  switch (kind2) {
+    case "mount":
+      return openCodeWriteRuntimeError("Bubblewrap could not mount the private overlay or read-only source for OpenCode SQLite.");
+    case "changing":
+      return openCodeWriteRuntimeError("The original OpenCode SQLite database is changing or has a rollback journal.", "Wait for OpenCode to finish writing or close it normally before retrying.");
+    case "unverified":
+      return openCodeWriteRuntimeError("The private OpenCode SQLite copy could not be created or verified.", "Check that the native SQLite database is healthy and private storage is available.");
+  }
+}
 async function inspectData(operation, bwrap, args) {
-  const { stdout } = await exec(bwrap, [
-    ...args,
-    "--ro-bind",
-    realpathSync9(process.execPath),
-    helperPath,
-    "--remount-ro",
-    "/",
-    "--chdir",
-    OPEN_CODE_RUNTIME,
-    "--",
-    helperPath,
-    "--disable-warning=ExperimentalWarning",
-    "--input-type=module",
-    "-e",
-    dataCommand,
-    operation,
-    `${OPEN_CODE_ORIGINAL_DATA}/opencode.db`,
-    OPEN_CODE_DATABASE
-  ], {
-    cwd: "/",
-    env: { HOME: `${OPEN_CODE_RUNTIME}/home`, TMPDIR: OPEN_CODE_RUNTIME, LANG: "C" },
-    timeout: 5e3,
-    killSignal: "SIGKILL",
-    maxBuffer: 16384
-  });
-  return stdout;
+  let stdout;
+  let stderr;
+  try {
+    ({ stdout, stderr } = await exec(bwrap, [
+      ...args,
+      "--ro-bind",
+      realpathSync9(process.execPath),
+      helperPath,
+      "--remount-ro",
+      "/",
+      "--chdir",
+      OPEN_CODE_RUNTIME,
+      "--",
+      "/bin/sh",
+      "-c",
+      'printf "sqlite-helper\\n"; exec "$@"',
+      "sqlite-helper",
+      helperPath,
+      "--disable-warning=ExperimentalWarning",
+      "--input-type=module",
+      "-e",
+      dataCommand,
+      operation,
+      `${OPEN_CODE_ORIGINAL_DATA}/opencode.db`,
+      OPEN_CODE_DATABASE
+    ], {
+      cwd: "/",
+      env: { HOME: `${OPEN_CODE_RUNTIME}/home`, TMPDIR: OPEN_CODE_RUNTIME, LANG: "C" },
+      timeout: 5e3,
+      killSignal: "SIGKILL",
+      maxBuffer: 16384
+    }));
+  } catch (error62) {
+    const failure3 = error62;
+    throw openCodeWriteDataError(failure3.stdout === "" && (typeof failure3.code === "number" || failure3.code === "ENOENT") ? "mount" : "unverified");
+  }
+  if (stderr || !stdout.startsWith(helperStarted) || !stdout.endsWith("\n"))
+    throw openCodeWriteDataError("unverified");
+  const output2 = stdout.slice(helperStarted.length, -1);
+  if (!output2 || output2.includes("\n"))
+    throw openCodeWriteDataError("unverified");
+  return output2;
 }
 async function prepareOpenCodeWriteData(bwrap, args, fresh) {
-  await inspectData(fresh ? "prepare" : "check", bwrap, args);
+  const output2 = await inspectData(fresh ? "prepare" : "check", bwrap, args);
+  if (output2 !== "ready")
+    throw openCodeWriteDataError(output2 === "changing" ? "changing" : "unverified");
 }
 async function compareOpenCodeWriteCredentials(bwrap, args, processesVerified) {
   if (!processesVerified)
@@ -51538,6 +52037,51 @@ var OpenCodeExecutionAdapter = class {
     }
     return realExecutable;
   }
+  async prepareWriteSandboxData(bwrap, sandbox, signal) {
+    const checkCancellation = () => {
+      if (!signal?.aborted)
+        return;
+      const { code, message } = terminationError(terminationReason(signal));
+      throw new BridgeError(code, message);
+    };
+    try {
+      checkCancellation();
+      await prepareOpenCodeWriteData(bwrap, sandbox.dataArgs, sandbox.fresh);
+      checkCancellation();
+      try {
+        sandbox.verifyPrepared();
+      } catch {
+        throw openCodeWriteDataError("unverified");
+      }
+      if (sandbox.fresh) {
+        try {
+          await execFileAsync2(bwrap, [...sandbox.overlayArgs, "--remount-ro", "/", "--", "/bin/true"], {
+            cwd: "/",
+            env: {},
+            timeout: OVERLAY_PROBE_TIMEOUT,
+            killSignal: "SIGKILL",
+            maxBuffer: 4096
+          });
+        } catch {
+          throw openCodeWriteDataError("mount");
+        }
+      } else if (sandbox.needsMask) {
+        await prepareOpenCodeWriteData(bwrap, sandbox.comparisonArgs, false);
+      }
+      checkCancellation();
+      if (sandbox.fresh) {
+        try {
+          sandbox.markReady();
+        } catch {
+          throw openCodeWriteDataError("unverified");
+        }
+      }
+    } catch (error62) {
+      const failure3 = error62 instanceof BridgeError ? error62 : openCodeWriteDataError("unverified");
+      sandbox.rollback(failure3);
+      throw failure3;
+    }
+  }
   async execute(request, context) {
     assertExecutionCapabilities(request, this.capabilities);
     if (request.role === "reviewer" && request.mode !== "read-only") {
@@ -51587,27 +52131,14 @@ var OpenCodeExecutionAdapter = class {
       let sandbox;
       if (runtime2) {
         release = runtime2.acquire();
-        try {
-          sandbox = openCodeWriteSandbox(request.workingDirectory, executable, config2.directory, env, runtime2);
-        } catch (error62) {
-          if (error62 instanceof BridgeError)
-            throw error62;
-          throw openCodeWriteRuntimeError();
-        }
+        sandbox = openCodeWriteSandbox(request.workingDirectory, executable, config2.directory, env, runtime2);
       }
       try {
-        if (sandbox) {
-          try {
-            await prepareOpenCodeWriteData(bwrapPath, sandbox.dataArgs, sandbox.fresh);
-            if (sandbox.fresh)
-              sandbox.markReady();
-          } catch {
-            throw openCodeWriteRuntimeError();
-          }
-        }
+        if (sandbox)
+          await this.prepareWriteSandboxData(bwrapPath, sandbox, context?.signal);
         await this.checkConfig(request.workingDirectory, env, config2.directory, bwrapPath, context?.signal, sandbox?.configArgs);
       } catch (error62) {
-        if (!context?.signal?.aborted)
+        if (!context?.signal?.aborted || error62 instanceof BridgeError && error62.code === OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED)
           throw error62;
         const reason = terminationReason(context.signal);
         return { taskId: request.taskId, status: reason, error: terminationError(reason) };
@@ -51615,7 +52146,7 @@ var OpenCodeExecutionAdapter = class {
       const result = await this.executeChecked(request, context, env, executable, bwrapPath, childSecrets, agent, allowedTools, sandbox?.args);
       if (!sandbox)
         return result;
-      const openCodeCredentialCheck = await compareOpenCodeWriteCredentials(bwrapPath, sandbox.dataArgs, result.processCleanup?.verified === true);
+      const openCodeCredentialCheck = await compareOpenCodeWriteCredentials(bwrapPath, sandbox.comparisonArgs, result.processCleanup?.verified === true);
       return { ...result, openCodeCredentialCheck };
     } finally {
       try {
@@ -52590,6 +53121,7 @@ var OpenCodeExecutionAdapter = class {
     const storage = path27.join(config2.root, "storage");
     const key = "model-catalog";
     let catalogFailure;
+    let preparationCleanupFailed = false;
     try {
       let sandbox;
       try {
@@ -52597,14 +53129,7 @@ var OpenCodeExecutionAdapter = class {
         mkdirSync7(storage, { mode: 448 });
         env.PWD = cwd;
         sandbox = openCodeWriteSandbox(cwd, executable, config2.directory, env, { stateDirectory: storage, key, protectedRoots: [source, state] });
-        const probe = this.wrapWithContainment(bwrap, cwd, "/bin/true", [], sandbox.args);
-        await execFileAsync2(probe.command, probe.args, {
-          cwd,
-          env,
-          timeout: OVERLAY_PROBE_TIMEOUT,
-          killSignal: "SIGKILL",
-          maxBuffer: 4096
-        });
+        await this.prepareWriteSandboxData(bwrap, sandbox);
       } catch (error62) {
         if (error62 instanceof BridgeError)
           throw error62;
@@ -52653,6 +53178,7 @@ var OpenCodeExecutionAdapter = class {
         throw new BridgeError("MODEL_NOT_AVAILABLE", `Model is not listed by opencode: ${redactChild(model, childSecrets)}`);
       }
     } catch (error62) {
+      preparationCleanupFailed = error62 instanceof BridgeError && error62.code === OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED;
       const publicCodes = [
         "MODEL_NOT_AVAILABLE",
         "OPENCODE_CONFIG_REFUSED",
@@ -52665,21 +53191,23 @@ var OpenCodeExecutionAdapter = class {
       catalogFailure = error62 instanceof BridgeError && publicCodes.includes(error62.code) ? ` The model catalog check also failed (${error62.code}).` : " The model catalog check also failed.";
       throw error62;
     } finally {
-      try {
-        removeOpenCodeWriteOverlay(storage, key);
-      } catch {
-        throw new BridgeError("OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED", "Could not remove the private OpenCode model catalog overlay. The temporary directory was preserved for diagnosis." + (catalogFailure ?? ""));
-      }
-      try {
-        const root = lstatSync8(config2.root, { throwIfNoEntry: false });
-        if (root) {
-          if (!root.isDirectory() || root.uid !== process.getuid() || (root.mode & 511) !== 448 || realpathSync10(config2.root) !== config2.root)
-            throw new Error("Unexpected temporary model catalog root");
-          assertUnaliasedOpenCodePaths([config2.root]);
-          rmSync7(config2.root, { recursive: true, force: true });
+      if (!preparationCleanupFailed) {
+        try {
+          removeOpenCodeWriteOverlay(storage, key);
+        } catch {
+          throw new BridgeError(OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED, "Could not remove the private OpenCode model catalog overlay. The temporary directory was preserved for diagnosis." + (catalogFailure ?? ""));
         }
-      } catch {
-        throw new BridgeError("OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED", "Could not remove the neutral temporary OpenCode model catalog root after overlay cleanup." + (catalogFailure ?? ""));
+        try {
+          const root = lstatSync8(config2.root, { throwIfNoEntry: false });
+          if (root) {
+            if (!root.isDirectory() || root.uid !== process.getuid() || (root.mode & 511) !== 448 || realpathSync10(config2.root) !== config2.root)
+              throw new Error("Unexpected temporary model catalog root");
+            assertUnaliasedOpenCodePaths([config2.root]);
+            rmSync7(config2.root, { recursive: true, force: true });
+          }
+        } catch {
+          throw new BridgeError(OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED, "Could not remove the neutral temporary OpenCode model catalog root after overlay cleanup." + (catalogFailure ?? ""));
+        }
       }
     }
   }
@@ -61557,7 +62085,7 @@ var EMPTY_COMPLETION_RESULT = {
 
 // dist/src/state-store.js
 import { createHash as createHash24, randomUUID as randomUUID15 } from "node:crypto";
-import { closeSync as closeSync4, lstatSync as lstatSync9, mkdirSync as mkdirSync8, openSync as openSync4, readFileSync as readFileSync8, readdirSync as readdirSync6, realpathSync as realpathSync11, renameSync as renameSync6, rmSync as rmSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { closeSync as closeSync5, lstatSync as lstatSync9, mkdirSync as mkdirSync8, openSync as openSync5, readFileSync as readFileSync8, readdirSync as readdirSync6, realpathSync as realpathSync11, renameSync as renameSync6, rmSync as rmSync8, writeFileSync as writeFileSync9 } from "node:fs";
 import path30 from "node:path";
 
 // dist/src/sandbox-policy.js
@@ -62049,7 +62577,7 @@ function retryTransient(action) {
 function assertReplaceable(target) {
   retryTransient(() => {
     try {
-      closeSync4(openSync4(target, "r+"));
+      closeSync5(openSync5(target, "r+"));
     } catch (error62) {
       if (error62.code !== "ENOENT")
         throw error62;
@@ -71649,7 +72177,8 @@ var TaskManager = class {
       return;
     }
     if (task2.termination) {
-      await this.finalizeTask(task2, task2.termination);
+      const cleanupMessage = error62 instanceof BridgeError && error62.code === OPENCODE_WRITE_RUNTIME_CLEANUP_FAILED ? error62.message : void 0;
+      await this.finalizeTask(task2, task2.termination, void 0, cleanupMessage);
       return;
     }
     const rawCode = error62 instanceof BridgeError ? error62.code : fallbackCode;
