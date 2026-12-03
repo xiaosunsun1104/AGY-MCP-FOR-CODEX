@@ -11,7 +11,7 @@ import { stagedSkillsSchema } from './skills.js';
 import { criterionSchema, reviewEvidenceSchema } from './verification.js';
 import { plannerReportSchema, reviewerReportSchema, roleSchema, builtinRoleSchema, roleDefinitionSchema, effortSchema } from './roles.js';
 import { usageCountersSchema } from './usage.js';
-import { toolProfileSchema } from './tool-profiles.js';
+import { CODEX_RESULT_READER, toolProfileSchema } from './tool-profiles.js';
 import { handoffSchema } from './handoff.js';
 import { openCodeCredentialCheckSchema } from './opencode-write-credentials.js';
 import { comparisonSchema, comparisonFindingSchema } from './comparison.js';
@@ -199,6 +199,18 @@ const executionCapabilitiesSchema = z.object({
   modelList: executionCapabilitySupport.optional(),
 }).strict();
 
+function waitOutput(message: z.ZodType) {
+  return z.object({
+    taskId: id, status, ready: z.boolean(), timedOut: z.boolean(), tokenUsage: tokenUsage.optional(),
+    deliveryMode: deliveryModeSchema.optional(), cursorReset: z.boolean().optional(), messages: z.array(message).max(50).optional(),
+    events: z.array(z.object({ taskId: id, sequence: z.number().int().positive(), timestamp, type: z.string(), data: z.unknown(), raw: z.unknown().optional() }).strict()).optional(),
+    continuationTaskId: id.optional(), continuationPending: z.boolean().optional(),
+    nextCursor: count, oldestAvailable: z.number().int().positive(), truncated: z.boolean(),
+  }).strict().refine(value => value.deliveryMode === 'messages' ? Array.isArray(value.messages) && value.events === undefined : Array.isArray(value.events) && value.messages === undefined, 'Delivery mode must match its payload')
+    .meta({ anyOf: [{ properties: { deliveryMode: { const: 'messages' } }, required: ['deliveryMode', 'messages'], not: { required: ['events'] } },
+      { properties: { deliveryMode: { const: 'events' } }, required: ['events'], not: { required: ['messages'] } }] });
+}
+
 export const successOutputSchemas = {
   black_gravity_wait_many: z.object({ ready: z.boolean(), timedOut: z.boolean(), hasMoreMessages: z.boolean(), tasks: z.array(jointWaitTaskSchema).max(32), waitCommand: waitCommandSchema.optional() }).strict(),
   black_gravity_workflow_result: z.object({ groupId: id, finalNode: z.string(), taskId: id, outputSha256: hash, summary: z.string().max(2000).optional(),
@@ -324,15 +336,7 @@ export const successOutputSchemas = {
     handoffAvailable: z.boolean().optional(), roleDefinitionAvailable: z.boolean().optional(),
     structuredResultAvailable: z.boolean().optional(), artifactCount: count.optional(),
   }).strict(),
-  black_gravity_wait: z.object({
-    taskId: id, status, ready: z.boolean(), timedOut: z.boolean(), tokenUsage: tokenUsage.optional(),
-    deliveryMode: deliveryModeSchema.optional(), cursorReset: z.boolean().optional(), messages: z.array(bridgeMessageSchema).max(50).optional(),
-    events: z.array(z.object({ taskId: id, sequence: z.number().int().positive(), timestamp, type: z.string(), data: z.unknown(), raw: z.unknown().optional() }).strict()).optional(),
-    continuationTaskId: id.optional(), continuationPending: z.boolean().optional(),
-    nextCursor: count, oldestAvailable: z.number().int().positive(), truncated: z.boolean(),
-  }).strict().refine(value => value.deliveryMode === 'messages' ? Array.isArray(value.messages) && value.events === undefined : Array.isArray(value.events) && value.messages === undefined, 'Delivery mode must match its payload')
-    .meta({ anyOf: [{ properties: { deliveryMode: { const: 'messages' } }, required: ['deliveryMode', 'messages'], not: { required: ['events'] } },
-      { properties: { deliveryMode: { const: 'events' } }, required: ['events'], not: { required: ['messages'] } }] }),
+  black_gravity_wait: waitOutput(bridgeMessageSchema),
   black_gravity_set_delivery_mode: z.object({ taskId: id, deliveryMode: deliveryModeSchema }).strict(),
   black_gravity_cancel: task,
   black_gravity_sessions: z.object({ sessions: z.array(z.object({ sessionId: z.string(), taskIds: z.array(id) }).strict()), scope: z.literal('local bridge state') }).strict(),
@@ -380,3 +384,7 @@ function withError(schema: z.ZodObject) {
 }
 export const outputSchemas = Object.fromEntries(Object.entries(successOutputSchemas).map(([name, schema]) => [name, withError(schema)])) as
   Record<keyof typeof successOutputSchemas, ReturnType<typeof withError>>;
+
+export const codexWaitOutputSchema = withError(waitOutput(bridgeMessageSchema.extend({
+  reference: bridgeMessageSchema.shape.reference.unwrap().extend({ tool: z.literal(CODEX_RESULT_READER) }).optional(),
+})));

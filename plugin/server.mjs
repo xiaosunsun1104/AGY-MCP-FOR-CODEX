@@ -32853,6 +32853,7 @@ import os6 from "node:os";
 
 // dist/src/tool-profiles.js
 var toolProfileSchema = external_exports.enum(["full", "query", "review", "implementation", "codex"]);
+var CODEX_RESULT_READER = "antigravity_read_result";
 var codexToolNames = {
   black_gravity_health: "antigravity_health",
   black_gravity_list_models: "antigravity_list_models",
@@ -32862,7 +32863,7 @@ var codexToolNames = {
   black_gravity_tasks: "antigravity_tasks",
   black_gravity_wait: "antigravity_wait",
   black_gravity_result: "antigravity_result",
-  black_gravity_read_result: "antigravity_read_result",
+  black_gravity_read_result: CODEX_RESULT_READER,
   black_gravity_preview: "antigravity_preview",
   black_gravity_read_patch: "antigravity_read_patch",
   black_gravity_verify: "antigravity_verify",
@@ -63259,6 +63260,27 @@ var executionCapabilitiesSchema = external_exports.object({
   observableUsage: executionCapabilitySupport.optional(),
   modelList: executionCapabilitySupport.optional()
 }).strict();
+function waitOutput(message) {
+  return external_exports.object({
+    taskId: id,
+    status,
+    ready: external_exports.boolean(),
+    timedOut: external_exports.boolean(),
+    tokenUsage: tokenUsage.optional(),
+    deliveryMode: deliveryModeSchema.optional(),
+    cursorReset: external_exports.boolean().optional(),
+    messages: external_exports.array(message).max(50).optional(),
+    events: external_exports.array(external_exports.object({ taskId: id, sequence: external_exports.number().int().positive(), timestamp, type: external_exports.string(), data: external_exports.unknown(), raw: external_exports.unknown().optional() }).strict()).optional(),
+    continuationTaskId: id.optional(),
+    continuationPending: external_exports.boolean().optional(),
+    nextCursor: count2,
+    oldestAvailable: external_exports.number().int().positive(),
+    truncated: external_exports.boolean()
+  }).strict().refine((value) => value.deliveryMode === "messages" ? Array.isArray(value.messages) && value.events === void 0 : Array.isArray(value.events) && value.messages === void 0, "Delivery mode must match its payload").meta({ anyOf: [
+    { properties: { deliveryMode: { const: "messages" } }, required: ["deliveryMode", "messages"], not: { required: ["events"] } },
+    { properties: { deliveryMode: { const: "events" } }, required: ["events"], not: { required: ["messages"] } }
+  ] });
+}
 var successOutputSchemas = {
   black_gravity_wait_many: external_exports.object({ ready: external_exports.boolean(), timedOut: external_exports.boolean(), hasMoreMessages: external_exports.boolean(), tasks: external_exports.array(jointWaitTaskSchema).max(32), waitCommand: waitCommandSchema.optional() }).strict(),
   black_gravity_workflow_result: external_exports.object({
@@ -63462,25 +63484,7 @@ var successOutputSchemas = {
     structuredResultAvailable: external_exports.boolean().optional(),
     artifactCount: count2.optional()
   }).strict(),
-  black_gravity_wait: external_exports.object({
-    taskId: id,
-    status,
-    ready: external_exports.boolean(),
-    timedOut: external_exports.boolean(),
-    tokenUsage: tokenUsage.optional(),
-    deliveryMode: deliveryModeSchema.optional(),
-    cursorReset: external_exports.boolean().optional(),
-    messages: external_exports.array(bridgeMessageSchema).max(50).optional(),
-    events: external_exports.array(external_exports.object({ taskId: id, sequence: external_exports.number().int().positive(), timestamp, type: external_exports.string(), data: external_exports.unknown(), raw: external_exports.unknown().optional() }).strict()).optional(),
-    continuationTaskId: id.optional(),
-    continuationPending: external_exports.boolean().optional(),
-    nextCursor: count2,
-    oldestAvailable: external_exports.number().int().positive(),
-    truncated: external_exports.boolean()
-  }).strict().refine((value) => value.deliveryMode === "messages" ? Array.isArray(value.messages) && value.events === void 0 : Array.isArray(value.events) && value.messages === void 0, "Delivery mode must match its payload").meta({ anyOf: [
-    { properties: { deliveryMode: { const: "messages" } }, required: ["deliveryMode", "messages"], not: { required: ["events"] } },
-    { properties: { deliveryMode: { const: "events" } }, required: ["events"], not: { required: ["messages"] } }
-  ] }),
+  black_gravity_wait: waitOutput(bridgeMessageSchema),
   black_gravity_set_delivery_mode: external_exports.object({ taskId: id, deliveryMode: deliveryModeSchema }).strict(),
   black_gravity_cancel: task,
   black_gravity_sessions: external_exports.object({ sessions: external_exports.array(external_exports.object({ sessionId: external_exports.string(), taskIds: external_exports.array(id) }).strict()), scope: external_exports.literal("local bridge state") }).strict(),
@@ -63528,6 +63532,9 @@ function withError(schema) {
   }).meta({ anyOf: [external_exports.toJSONSchema(schema), external_exports.toJSONSchema(errorResponse)] });
 }
 var outputSchemas = Object.fromEntries(Object.entries(successOutputSchemas).map(([name, schema]) => [name, withError(schema)]));
+var codexWaitOutputSchema = withError(waitOutput(bridgeMessageSchema.extend({
+  reference: bridgeMessageSchema.shape.reference.unwrap().extend({ tool: external_exports.literal(CODEX_RESULT_READER) }).optional()
+})));
 
 // dist/src/tool-annotations.js
 var TOOL_ANNOTATIONS = {
@@ -64728,16 +64735,21 @@ Integration modifies the original. Confirm only after reviewing the patch and th
     }, async ({ taskId, after, limit }) => safe(() => tasks.readEvents(taskId, after, limit))());
   if (toolEnabled(tasks.toolProfile, "black_gravity_wait"))
     server.registerTool("black_gravity_wait", {
-      outputSchema: outputSchemas.black_gravity_wait,
-      description: "Wait up to 60 seconds. In messages mode, return early on a compact public question/blocker and exclude raw events/progress notifications. In legacy events mode, retain observed event progress and bounded history. Carry cursorMode from the previous response to reset safely after a delivery change. A wait timeout/cancellation leaves the task running; disclose truncated history.",
+      outputSchema: codex ? codexWaitOutputSchema : outputSchemas.black_gravity_wait,
+      description: "Wait up to 60 seconds. In messages mode, return early on a compact public question/blocker and exclude raw events/progress notifications. In legacy events mode, retain observed event progress and bounded history. Submit the previous deliveryMode as cursorMode to reset safely after a delivery change. A wait timeout/cancellation leaves the task running; disclose truncated history.",
       inputSchema: { taskId: external_exports.string().uuid(), cursorMode: deliveryModeSchema.optional(), after: external_exports.number().int().min(0).optional(), timeoutSeconds: external_exports.number().int().min(1).max(60).optional() }
-    }, async ({ taskId, after, timeoutSeconds, cursorMode }, extra) => safe(() => tasks.wait(taskId, after, timeoutSeconds, extra.signal, extra._meta?.progressToken === void 0 ? void 0 : async (event) => {
-      await extra.sendNotification({ method: "notifications/progress", params: {
-        progressToken: extra._meta.progressToken,
-        progress: event.sequence,
-        message: taskId + ": " + event.type
-      } });
-    }, cursorMode))());
+    }, async ({ taskId, after, timeoutSeconds, cursorMode }, extra) => safe(async () => {
+      const result = await tasks.wait(taskId, after, timeoutSeconds, extra.signal, extra._meta?.progressToken === void 0 ? void 0 : async (event) => {
+        await extra.sendNotification({ method: "notifications/progress", params: {
+          progressToken: extra._meta.progressToken,
+          progress: event.sequence,
+          message: taskId + ": " + event.type
+        } });
+      }, cursorMode);
+      if (!codex || !("messages" in result))
+        return result;
+      return { ...result, messages: result.messages.map((message) => message.reference ? { ...message, reference: { ...message.reference, tool: CODEX_RESULT_READER } } : message) };
+    })());
   if (toolEnabled(tasks.toolProfile, "black_gravity_result"))
     server.registerTool("black_gravity_result", {
       outputSchema: outputSchemas.black_gravity_result,

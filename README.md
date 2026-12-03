@@ -22,7 +22,7 @@ Use one registration method. Alternatively, after building, run `codex plugin ma
 
 - **Review**. Ask Codex to delegate a second opinion on selected files or a diff. `antigravity_start` defaults to `mode: "plan"` and uses a copy of eligible working-tree files. For review of a precise staged or unstaged diff, Codex can pass that diff in the prompt.
 - **Implement**. Ask Codex to delegate an implementation with `mode: "accept-edits"`, an explicit Git root, and testable criteria. Antigravity starts from committed `HEAD`. The bridge returns a patch for Codex to inspect and test independently. Applying that patch is a separate Codex action.
-- **Follow up**. Wait with `antigravity_wait`, passing back `nextCursor` as `after` and preserving `cursorMode`. Inspect `antigravity_result`, `antigravity_read_result`, and, for edits, `antigravity_preview` and `antigravity_read_patch`. Use `antigravity_continue` for the same completed task or `antigravity_cancel` to stop a running task.
+- **Follow up**. Wait with `antigravity_wait`, passing back `nextCursor` as `after` and `deliveryMode` as `cursorMode`. Follow `reference.tool` in the completion message to read the result. For edits, use `antigravity_preview` and `antigravity_read_patch` to inspect the patch. Use `antigravity_continue` for the same completed task or `antigravity_cancel` to stop a running task.
 
 `antigravity_start` takes an absolute Git root as `cwd`, a `prompt`, and optional `mode`, `includePaths`, `model`, `timeout_seconds`, and `acceptanceCriteria`. `antigravity_health` reports CLI availability and `antigravity_tasks` lists retained task records. State is stored locally under `~/.agy-mcp-for-codex` by default.
 
@@ -41,4 +41,4 @@ The normal Codex profile exposes the task lifecycle and patch inspection. Antigr
 
 The bridge is an independent MIT-licensed project. See [LICENSE](LICENSE) and [dependency notices](THIRD_PARTY_NOTICES.md) for attribution and retained terms. The original Black Gravity engine documentation is available in [documentation](documentation/).
 
-Run `npm test` for the offline checks. After building and signing in to `agy`, `node tests/codex-live-smoke.mjs` can exercise real review and implementation on synthetic project files.
+Run `npm test` for the offline checks. After building and signing in to `agy`, run `node tests/codex-live-smoke.mjs` to check result references, review, follow-up, isolated editing, independent test execution, and cancellation on synthetic project files.

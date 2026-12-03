@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const toolProfileSchema = z.enum(['full', 'query', 'review', 'implementation', 'codex']);
 export type ToolProfile = z.infer<typeof toolProfileSchema>;
+export const CODEX_RESULT_READER = 'antigravity_read_result';
 export const codexToolNames: Readonly<Record<string, string>> = {
   black_gravity_health: 'antigravity_health',
   black_gravity_list_models: 'antigravity_list_models',
@@ -11,7 +12,7 @@ export const codexToolNames: Readonly<Record<string, string>> = {
   black_gravity_tasks: 'antigravity_tasks',
   black_gravity_wait: 'antigravity_wait',
   black_gravity_result: 'antigravity_result',
-  black_gravity_read_result: 'antigravity_read_result',
+  black_gravity_read_result: CODEX_RESULT_READER,
   black_gravity_preview: 'antigravity_preview',
   black_gravity_read_patch: 'antigravity_read_patch',
   black_gravity_verify: 'antigravity_verify',

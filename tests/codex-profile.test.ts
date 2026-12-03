@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { CliAdapter } from '../src/cli-adapter.js';
 import { loadConfig } from '../src/config.js';
 import { createProjectCopy, discardProjectCopy, previewProjectCopy } from '../src/isolation.js';
 import { createMcpServer } from '../src/mcp-server.js';
+import { appendMessage, resultReference } from '../src/messages.js';
 import { TaskManager } from '../src/task-manager.js';
 import { codexToolNames } from '../src/tool-profiles.js';
 
@@ -86,4 +88,21 @@ test('Codex exposes the delegation tools and refuses unsupported arguments', asy
   const health = missing.structuredContent as Record<string, unknown>;
   assert.equal(health.installed, false);
   assert.equal(health.toolProfile, 'codex');
+
+  const taskId = randomUUID();
+  const reference = resultReference({ taskId, result: { response: 'Fixture result' } })!;
+  const message = appendMessage({ taskId }, 'final', 'bridge', 'Fixture result', reference);
+  t.mock.method(tasks, 'wait', async () => ({
+    taskId, status: 'completed', ready: true, timedOut: false, deliveryMode: 'messages',
+    cursorReset: false, messages: [message], nextCursor: 1, oldestAvailable: 1, truncated: false,
+  }));
+
+  const response = await client.callTool({ name: 'antigravity_wait', arguments: { taskId } });
+  assert.equal(response.isError, undefined);
+  const payload = response.structuredContent as { messages: Array<{ reference: typeof reference }> };
+  assert.deepEqual(payload.messages[0]!.reference, { ...reference, tool: 'antigravity_read_result' });
+  assert.equal(reference.tool, 'black_gravity_read_result');
+  assert.ok(tools.some(tool => tool.name === payload.messages[0]!.reference.tool));
+  const text = (response.content as Array<{ text: string }>)[0]!.text;
+  assert.deepEqual(JSON.parse(text), payload);
 });

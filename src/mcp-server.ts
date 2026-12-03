@@ -11,8 +11,8 @@ import { TaskManager } from './task-manager.js';
 import { BridgeError, type RunOptions } from './types.js';
 import { criteriaSchema, reviewSchema } from './verification.js';
 import { testCommandSchema } from './native-tests.js';
-import { outputSchemas } from './output-schemas.js';
-import { codexToolNames, toolEnabled } from './tool-profiles.js';
+import { codexWaitOutputSchema, outputSchemas } from './output-schemas.js';
+import { CODEX_RESULT_READER, codexToolNames, toolEnabled } from './tool-profiles.js';
 import { toolAnnotationRow, toolAnnotations } from './tool-annotations.js';
 import { decisionsSchema } from './handoff.js';
 import { comparisonModelsSchema } from './comparison.js';
@@ -596,15 +596,21 @@ export function createMcpServer(adapter: CliAdapter, tasks: TaskManager, options
   }, async ({ taskId, after, limit }) => safe(() => tasks.readEvents(taskId, after, limit))());
 
   if (toolEnabled(tasks.toolProfile, 'black_gravity_wait')) server.registerTool('black_gravity_wait', {
-    outputSchema: outputSchemas.black_gravity_wait,
-    description: 'Wait up to 60 seconds. In messages mode, return early on a compact public question/blocker and exclude raw events/progress notifications. In legacy events mode, retain observed event progress and bounded history. Carry cursorMode from the previous response to reset safely after a delivery change. A wait timeout/cancellation leaves the task running; disclose truncated history.',
+    outputSchema: codex ? codexWaitOutputSchema : outputSchemas.black_gravity_wait,
+    description: 'Wait up to 60 seconds. In messages mode, return early on a compact public question/blocker and exclude raw events/progress notifications. In legacy events mode, retain observed event progress and bounded history. Submit the previous deliveryMode as cursorMode to reset safely after a delivery change. A wait timeout/cancellation leaves the task running; disclose truncated history.',
     inputSchema: { taskId: z.string().uuid(), cursorMode: deliveryModeSchema.optional(), after: z.number().int().min(0).optional(), timeoutSeconds: z.number().int().min(1).max(60).optional() },
-  }, async ({ taskId, after, timeoutSeconds, cursorMode }, extra) => safe(() => tasks.wait(taskId, after, timeoutSeconds, extra.signal,
-    extra._meta?.progressToken === undefined ? undefined : async event => {
-      await extra.sendNotification({ method: 'notifications/progress', params: {
-        progressToken: extra._meta!.progressToken!, progress: event.sequence, message: taskId + ': ' + event.type,
-      } });
-    }, cursorMode))());
+  }, async ({ taskId, after, timeoutSeconds, cursorMode }, extra) => safe(async () => {
+    const result = await tasks.wait(taskId, after, timeoutSeconds, extra.signal,
+      extra._meta?.progressToken === undefined ? undefined : async event => {
+        await extra.sendNotification({ method: 'notifications/progress', params: {
+          progressToken: extra._meta!.progressToken!, progress: event.sequence, message: taskId + ': ' + event.type,
+        } });
+      }, cursorMode);
+    if (!codex || !('messages' in result)) return result;
+    return { ...result, messages: result.messages.map(message => message.reference
+      ? { ...message, reference: { ...message.reference, tool: CODEX_RESULT_READER } }
+      : message) };
+  })());
 
   if (toolEnabled(tasks.toolProfile, 'black_gravity_result')) server.registerTool('black_gravity_result', {
     outputSchema: outputSchemas.black_gravity_result,
