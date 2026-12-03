@@ -4,7 +4,18 @@ A local MCP bridge for Codex-led collaboration with Google Antigravity. Codex sc
 
 ## Install
 
-Requires Node.js 24+, Git, local Codex, and the [official Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli). Complete sign-in in `agy` and then run these commands in this repository:
+Requires Node.js 24+, Git, local Codex, and the [official Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli). Sign in once in `agy`, then install the prebuilt plugin from GitHub:
+
+```sh
+codex plugin marketplace add xiaosunsun1104/AGY-MCP-FOR-CODEX
+codex plugin add agy-mcp-for-codex@agy-mcp-for-codex
+```
+
+Open a new local Codex chat in a Git project. For a first task, ask Codex to have Antigravity review a specific file, such as `README.md`. Use `antigravity_health` when diagnosing CLI or sign-in issues.
+
+### Install the standalone MCP from source
+
+Run these commands from a local checkout of this repository:
 
 ```powershell
 npm.cmd ci
@@ -16,7 +27,7 @@ codex mcp list
 
 On macOS or Linux, use `npm` and `codex mcp add antigravity -- node "$PWD/plugin/server.mjs" --codex`. If `agy` is installed outside the standard user directory and `PATH`, add `--env AGY_PATH=<absolute path>` before `--` in the registration command. `ANTIGRAVITY_CLI_PATH` also works for existing AGY_MCP_CODEX setups.
 
-Use one registration method. Alternatively, after building, run `codex plugin marketplace add .` and `codex plugin add agy-mcp-for-codex@agy-mcp-for-codex`. Start a new local Codex chat to load the tools. Use `codex mcp remove antigravity` to remove a standalone registration.
+Use one registration method. Start a new local Codex chat to load a standalone registration. Run `codex mcp remove antigravity` to remove that registration.
 
 ## Work with Antigravity
 
